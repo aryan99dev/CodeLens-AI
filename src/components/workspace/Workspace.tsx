@@ -11,7 +11,9 @@ import { CodeViewer, type CodeHighlight } from "@/components/workspace/CodeViewe
 import { AiExplainerPanel } from "@/components/workspace/AiExplainerPanel";
 import { SymbolSearchModal } from "@/components/workspace/SymbolSearchModal";
 import { IngestionOverlay } from "@/components/workspace/IngestionOverlay";
+import { StartupBuildPrompt } from "@/components/workspace/StartupBuildPrompt";
 import { buildFileMap } from "@/lib/analyzerCore";
+import { clearActiveBuild, loadActiveBuild, saveActiveBuild } from "@/lib/projectStore";
 import {
   analyzeUploadedFiles,
   createProject,
@@ -52,6 +54,7 @@ export function Workspace() {
   const [error, setError] = useState<string | null>(null);
   const [dragging, setDragging] = useState(false);
   const [timingReady, setTimingReady] = useState(false);
+  const [startupPromptOpen, setStartupPromptOpen] = useState(false);
 
   const rootRef = useRef<HTMLDivElement>(null);
   const headerRef = useRef<HTMLDivElement>(null);
@@ -165,6 +168,7 @@ export function Workspace() {
       return;
     }
 
+    setStartupPromptOpen(false);
     setError(null);
     setIsUploading(true);
     setIngest({ fileName: file.name, stage: 0 });
@@ -197,6 +201,8 @@ export function Workspace() {
       setSelectedSymbolId(null);
       setHighlight(null);
       setView("split");
+      // Survives an app restart; only "Close build" deletes it.
+      await saveActiveBuild(nextProject);
       await wait(420);
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "The archive could not be indexed.");
@@ -206,9 +212,40 @@ export function Workspace() {
     }
   }, []);
 
+  const closeBuild = useCallback(() => {
+    const next = loadSampleProject(DEFAULT_PROJECT_ID);
+    setProject(next);
+    setUploadedProjects((previous) => previous.filter((entry) => entry.id !== project.id));
+    setActivePath(preferredEntryFile(next));
+    setSelectedSymbolId(null);
+    setHighlight(null);
+    setError(null);
+    void clearActiveBuild();
+  }, [project.id]);
+
   useEffect(() => {
     setTimingReady(true);
     if (window.matchMedia("(min-width: 1280px)").matches) setDrawerOpen(true);
+  }, []);
+
+  // Restore the last imported build. Closing the window keeps it; only the
+  // explicit "Close build" action in the header removes it.
+  useEffect(() => {
+    let cancelled = false;
+    void loadActiveBuild().then((stored) => {
+      if (cancelled) return;
+      if (stored) {
+        setProject(stored);
+        setUploadedProjects([stored]);
+        setActivePath(preferredEntryFile(stored));
+        setView("split");
+      } else {
+        setStartupPromptOpen(true);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   useEffect(() => {
@@ -299,6 +336,8 @@ export function Workspace() {
         onViewChange={setView}
         onProjectChange={handleProjectChange}
         onUpload={() => fileInputRef.current?.click()}
+        onCloseBuild={closeBuild}
+        canCloseBuild={project.id.startsWith("upload-")}
         onSearch={() => setSearchOpen(true)}
         onToggleSidebar={() => setSidebarOpen((open) => !open)}
         onToggleDrawer={() => setDrawerOpen((open) => !open)}
@@ -425,13 +464,22 @@ export function Workspace() {
 
       {ingest && <IngestionOverlay fileName={ingest.fileName} stage={ingest.stage} />}
 
+      <StartupBuildPrompt
+        open={startupPromptOpen}
+        onChooseZip={() => {
+          setStartupPromptOpen(false);
+          fileInputRef.current?.click();
+        }}
+        onExplore={() => setStartupPromptOpen(false)}
+      />
+
       {dragging && (
         <div className="pointer-events-none fixed inset-0 z-[60] grid place-items-center bg-canvas/70 backdrop-blur-sm">
           <div className="flex flex-col items-center rounded-2xl border-2 border-dashed border-accent/50 bg-panel/95 px-12 py-10 shadow-panel">
             <UploadCloud className="h-8 w-8 text-accent" />
             <p className="mt-3 text-sm font-medium text-ink">Drop your .zip to index</p>
             <p className="mt-1 font-mono text-[10px] text-faint">
-              25 MB cap · .ts/.tsx/.js/.jsx only · unsafe paths blocked
+              No size cap · .ts/.tsx/.js/.jsx only · unsafe paths blocked
             </p>
           </div>
         </div>

@@ -2,9 +2,10 @@ import JSZip from "jszip";
 import type { SourceFileInput } from "@/lib/types";
 import { languageFromPath } from "@/lib/utils";
 
-export const MAX_ZIP_BYTES = 25 * 1024 * 1024;
-export const MAX_DECOMPRESSED_BYTES = 25 * 1024 * 1024;
-export const MAX_INDEXED_FILES = 400;
+// There is deliberately no archive or decompressed-size cap: large repositories
+// are supported. Path traversal, binary entries, ignored folders and the
+// per-file size guard still apply.
+export const MAX_INDEXED_FILES = 2000;
 export const MAX_FILE_BYTES = 512 * 1024;
 
 const IGNORED_SEGMENTS = new Set([
@@ -95,9 +96,6 @@ export async function ingestZipArchive(file: File): Promise<ZipIngestionResult> 
   if (!/\.zip$/i.test(file.name) && file.type !== "application/zip" && file.type !== "application/x-zip-compressed") {
     throw new ZipIngestionError("Only .zip archives are supported.");
   }
-  if (file.size > MAX_ZIP_BYTES) {
-    throw new ZipIngestionError("Archive exceeds the 25 MB upload limit.");
-  }
 
   let archive: JSZip;
   try {
@@ -159,9 +157,6 @@ export async function ingestZipArchive(file: File): Promise<ZipIngestionResult> 
     const bytes = new TextEncoder().encode(content).length;
     decompressedBytes += bytes;
 
-    if (decompressedBytes > MAX_DECOMPRESSED_BYTES) {
-      throw new ZipIngestionError("Decompressed archive exceeds the 25 MB safety limit.");
-    }
     if (bytes > MAX_FILE_BYTES || looksBinary(content)) {
       skipped += 1;
       continue;

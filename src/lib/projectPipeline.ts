@@ -58,12 +58,22 @@ export interface UploadAnalysis {
   transport: "api" | "client";
 }
 
+function totalSourceBytes(files: SourceFileInput[]): number {
+  let total = 0;
+  for (const file of files) total += new TextEncoder().encode(file.content).length;
+  return total;
+}
+
 export async function analyzeUploadedFiles(
   files: SourceFileInput[],
   projectName: string,
 ): Promise<UploadAnalysis> {
   // The static Tauri bundle has no /api/analyze route; parse in the webview.
-  if (isDesktopShell()) {
+  // Large uploads are also parsed locally so the request route's body caps and
+  // JSON round-trip never become the bottleneck.
+  const tooLargeForRoute =
+    files.length > 400 || totalSourceBytes(files) > 8 * 1024 * 1024;
+  if (isDesktopShell() || tooLargeForRoute) {
     return { analysis: analyzeOnClient(files, projectName), transport: "client" };
   }
 

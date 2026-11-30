@@ -6,16 +6,19 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 const LLM_TIMEOUT: Duration = Duration::from_secs(25);
+const MODEL_LIST_TIMEOUT: Duration = Duration::from_secs(12);
 const MAX_PROMPT_CHARS: usize = 120_000;
 const SYSTEM_PROMPT: &str = "You are CodeLens AI, a codebase explanation assistant. Answer only from the provided context and cite locations as [filePath:line].";
-const SETTING_KEYS: [&str; 6] = [
+const SETTING_KEYS: [&str; 7] = [
     "CODELENS_PROVIDER",
+    "CODELENS_THINKING",
     "OLLAMA_BASE_URL",
     "OLLAMA_MODEL",
     "OPENAI_API_KEY",
     "OPENAI_BASE_URL",
     "OPENAI_MODEL",
 ];
+const THINKING_LEVELS: [&str; 4] = ["off", "low", "medium", "high"];
 
 #[derive(Serialize)]
 struct DesktopAnswer {
@@ -39,6 +42,8 @@ struct LlmSettingsView {
     ollama_model: String,
     openai_base_url: String,
     openai_model: String,
+    /// `off` | `low` | `medium` | `high`.
+    thinking: String,
     error: Option<String>,
 }
 
@@ -51,18 +56,42 @@ struct LlmSettingsInput {
     openai_model: Option<String>,
     /// `None` keeps the stored key, an empty string removes it.
     api_key: Option<String>,
+    thinking: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ListModelsInput {
+    provider: String,
+    base_url: Option<String>,
+    /// `None` falls back to the key already stored on disk.
+    api_key: Option<String>,
+}
+
+#[derive(Serialize)]
+struct ModelList {
+    models: Vec<String>,
 }
 
 enum Provider {
     Ollama {
         base_url: String,
         model: String,
+        thinking: String,
     },
     OpenAi {
         api_key: String,
         base_url: String,
         model: String,
+        thinking: String,
     },
+}
+
+fn thinking_level(settings: &HashMap<String, String>) -> String {
+    settings
+        .get("CODELENS_THINKING")
+        .map(|value| value.trim().to_ascii_lowercase())
+        .filter(|value| THINKING_LEVELS.contains(&value.as_str()))
+        .unwrap_or_else(|| "off".to_string())
 }
 
 fn parse_env_file(path: &Path) -> Vec<(String, String)> {
@@ -240,6 +269,7 @@ fn resolve_provider(settings: &HashMap<String, String>) -> Result<Provider, Stri
                 .get("OLLAMA_MODEL")
                 .cloned()
                 .unwrap_or_else(|| "llama3.2".to_string()),
+            thinking: thinking_level(settings),
         });
     }
 
@@ -263,6 +293,7 @@ fn resolve_provider(settings: &HashMap<String, String>) -> Result<Provider, Stri
                 .get("OPENAI_MODEL")
                 .cloned()
                 .unwrap_or_else(|| "gpt-4o-mini".to_string()),
+            thinking: thinking_level(settings),
         });
     }
 
@@ -280,6 +311,7 @@ fn resolve_provider(settings: &HashMap<String, String>) -> Result<Provider, Stri
                 .get("OPENAI_MODEL")
                 .cloned()
                 .unwrap_or_else(|| "gpt-4o-mini".to_string()),
+            thinking: thinking_level(settings),
         });
     }
 
@@ -293,6 +325,7 @@ fn resolve_provider(settings: &HashMap<String, String>) -> Result<Provider, Stri
                 .get("OLLAMA_MODEL")
                 .cloned()
                 .unwrap_or_else(|| "llama3.2".to_string()),
+            thinking: thinking_level(settings),
         });
     }
 
@@ -307,16 +340,25 @@ fn explain_blocking(prompt: String) -> Result<DesktopAnswer, String> {
     let agent = ureq::AgentBuilder::new().timeout(LLM_TIMEOUT).build();
 
     match provider {
-        Provider::Ollama { base_url, model } => {
+        Provider::Ollama {
+            base_url,
+            model,
+            thinking,
+        } => {
             let url = format!("{}/api/generate", base_url.trim_end_matches('/'));
+            let mut payload = json!({
+                "model": model.clone(),
+                "prompt": prompt,
+                "stream": false,
+                "options": { "temperature": 0.2 }
+            });
+            // Ollama takes a single `think` switch for reasoning models.
+            if thinking != "off" {
+                payload["think"] = json!(true);
+            }
             let response = agent
                 .post(&url)
-                .send_json(json!({
-                    "model": model.clone(),
-                    "prompt": prompt,
-                    "stream": false,
-                    "options": { "temperature": 0.2 }
-                }))
+                .send_json(payload)
                 .map_err(|error| format!("Ollama request failed: {error}"))?;
 
             let body: Value = response
@@ -343,19 +385,26 @@ fn explain_blocking(prompt: String) -> Result<DesktopAnswer, String> {
             api_key,
             base_url,
             model,
+            thinking,
         } => {
             let url = format!("{}/chat/completions", base_url.trim_end_matches('/'));
+            let mut payload = json!({
+                "model": model.clone(),
+                "temperature": 0.2,
+                "messages": [
+                    { "role": "system", "content": SYSTEM_PROMPT },
+                    { "role": "user", "content": prompt }
+                ]
+            });
+            // Supported by OpenAI o-series/GPT-5, OpenRouter, Groq and others;
+            // endpoints that do not support it simply fail and hit the AST fallback.
+            if thinking != "off" {
+                payload["reasoning_effort"] = json!(thinking);
+            }
             let response = agent
                 .post(&url)
                 .set("authorization", &format!("Bearer {api_key}"))
-                .send_json(json!({
-                    "model": model.clone(),
-                    "temperature": 0.2,
-                    "messages": [
-                        { "role": "system", "content": SYSTEM_PROMPT },
-                        { "role": "user", "content": prompt }
-                    ]
-                }))
+                .send_json(payload)
                 .map_err(|error| format!("LLM endpoint request failed: {error}"))?;
 
             let body: Value = response
@@ -380,6 +429,90 @@ fn explain_blocking(prompt: String) -> Result<DesktopAnswer, String> {
     }
 }
 
+fn list_models_blocking(input: ListModelsInput) -> Result<ModelList, String> {
+    let settings = load_settings();
+    let agent = ureq::AgentBuilder::new()
+        .timeout(MODEL_LIST_TIMEOUT)
+        .build();
+    let provider = input.provider.trim().to_ascii_lowercase();
+
+    let mut models: Vec<String> = if provider == "ollama" {
+        let base_url = input
+            .base_url
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty())
+            .or_else(|| settings.get("OLLAMA_BASE_URL").cloned())
+            .unwrap_or_else(|| "http://localhost:11434".to_string());
+        let url = format!("{}/api/tags", base_url.trim_end_matches('/'));
+        let body: Value = agent
+            .get(&url)
+            .call()
+            .map_err(|error| format!("Could not reach Ollama at {url}: {error}"))?
+            .into_json()
+            .map_err(|error| format!("Ollama returned invalid JSON: {error}"))?;
+
+        body.get("models")
+            .and_then(Value::as_array)
+            .map(|entries| {
+                entries
+                    .iter()
+                    .filter_map(|entry| entry.get("name").and_then(Value::as_str))
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default()
+    } else {
+        let base_url = input
+            .base_url
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty())
+            .or_else(|| settings.get("OPENAI_BASE_URL").cloned())
+            .unwrap_or_else(|| "https://api.openai.com/v1".to_string());
+        let api_key = input
+            .api_key
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty())
+            .or_else(|| settings.get("OPENAI_API_KEY").cloned())
+            .ok_or_else(|| {
+                "Add the API key first, then load the model list from this endpoint.".to_string()
+            })?;
+        let url = format!("{}/models", base_url.trim_end_matches('/'));
+        let body: Value = agent
+            .get(&url)
+            .set("authorization", &format!("Bearer {api_key}"))
+            .call()
+            .map_err(|error| format!("Could not reach {url}: {error}"))?
+            .into_json()
+            .map_err(|error| format!("The endpoint returned invalid JSON: {error}"))?;
+
+        body.get("data")
+            .and_then(Value::as_array)
+            .map(|entries| {
+                entries
+                    .iter()
+                    .filter_map(|entry| entry.get("id").and_then(Value::as_str))
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+
+    models.sort();
+    models.dedup();
+    if models.is_empty() {
+        return Err("The endpoint returned no models. Check the base URL and key.".to_string());
+    }
+
+    Ok(ModelList { models })
+}
+
+#[tauri::command]
+async fn list_models(input: ListModelsInput) -> Result<ModelList, String> {
+    tauri::async_runtime::spawn_blocking(move || list_models_blocking(input))
+        .await
+        .map_err(|error| format!("Model list task failed: {error}"))?
+}
+
 #[tauri::command]
 async fn explain_desktop(prompt: String) -> Result<DesktopAnswer, String> {
     if prompt.trim().is_empty() {
@@ -399,7 +532,9 @@ fn settings_view() -> LlmSettingsView {
     let effective = load_settings();
 
     let (provider, model, base_url, error) = match resolve_provider(&effective) {
-        Ok(Provider::Ollama { base_url, model }) => ("ollama".to_string(), model, base_url, None),
+        Ok(Provider::Ollama {
+            base_url, model, ..
+        }) => ("ollama".to_string(), model, base_url, None),
         Ok(Provider::OpenAi {
             base_url, model, ..
         }) => ("openai-compatible".to_string(), model, base_url, None),
@@ -437,6 +572,7 @@ fn settings_view() -> LlmSettingsView {
         ollama_model: saved.get("OLLAMA_MODEL").cloned().unwrap_or_default(),
         openai_base_url: saved.get("OPENAI_BASE_URL").cloned().unwrap_or_default(),
         openai_model: saved.get("OPENAI_MODEL").cloned().unwrap_or_default(),
+        thinking: thinking_level(&effective),
         error,
     }
 }
@@ -459,6 +595,18 @@ fn save_llm_settings(input: LlmSettingsInput) -> Result<LlmSettingsView, String>
     set_setting(&mut values, "OLLAMA_MODEL", input.ollama_model);
     set_setting(&mut values, "OPENAI_BASE_URL", input.openai_base_url);
     set_setting(&mut values, "OPENAI_MODEL", input.openai_model);
+    if let Some(level) = input.thinking {
+        let level = level.trim().to_ascii_lowercase();
+        set_setting(
+            &mut values,
+            "CODELENS_THINKING",
+            if THINKING_LEVELS.contains(&level.as_str()) {
+                Some(level)
+            } else {
+                None
+            },
+        );
+    }
     if let Some(api_key) = input.api_key {
         set_setting(&mut values, "OPENAI_API_KEY", Some(api_key));
     }
@@ -473,7 +621,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             explain_desktop,
             get_llm_settings,
-            save_llm_settings
+            save_llm_settings,
+            list_models
         ])
         .run(tauri::generate_context!())
         .expect("error while running CodeLens AI");

@@ -2,6 +2,9 @@ import { invoke } from "@tauri-apps/api/core";
 
 export type LlmProvider = "ollama" | "openai-compatible";
 
+/** `off` disables reasoning; the levels map to reasoning_effort / think. */
+export type LlmThinking = "off" | "low" | "medium" | "high";
+
 export interface LlmSettingsView {
   /** Provider that will actually be used for the next request, or "none". */
   provider: LlmProvider | "none";
@@ -20,6 +23,7 @@ export interface LlmSettingsView {
   ollama_model: string;
   openai_base_url: string;
   openai_model: string;
+  thinking: LlmThinking;
   /** Why nothing is configured yet, when the Rust side reports a problem. */
   error: string | null;
 }
@@ -32,6 +36,11 @@ export interface LlmSettingsInput {
   openai_model: string;
   /** `null` keeps the stored key, an empty string removes it. */
   api_key: string | null;
+  thinking: LlmThinking;
+}
+
+export interface LlmModelList {
+  models: string[];
 }
 
 export function getLlmSettings(): Promise<LlmSettingsView> {
@@ -40,4 +49,16 @@ export function getLlmSettings(): Promise<LlmSettingsView> {
 
 export function saveLlmSettings(input: LlmSettingsInput): Promise<LlmSettingsView> {
   return invoke<LlmSettingsView>("save_llm_settings", { input });
+}
+
+/**
+ * Asks the configured endpoint for the models it serves: Ollama `/api/tags`,
+ * or `/models` on any OpenAI-compatible API (OpenAI, OpenRouter, Groq, LM Studio…).
+ */
+export function listLlmModels(input: {
+  provider: LlmProvider;
+  base_url: string;
+  api_key: string | null;
+}): Promise<LlmModelList> {
+  return invoke<LlmModelList>("list_models", { input });
 }

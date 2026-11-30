@@ -88,7 +88,7 @@ export function IngestionOverlay({ fileName, stage }: IngestionOverlayProps) {
 
         <div className="flex items-center gap-1.5 border-t border-edge bg-[#0C0C0F] px-4 py-2.5 font-mono text-[9px] text-faint">
           <ShieldCheck className="h-3 w-3 text-emerald/80" />
-          25 MB cap · path traversal blocked · binaries ignored
+          no size cap · path traversal blocked · binaries ignored
         </div>
       </div>
     </div>

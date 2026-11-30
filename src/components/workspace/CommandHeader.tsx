@@ -9,6 +9,7 @@ import {
   PanelRight,
   Search,
   Sparkles,
+  Trash2,
   Upload,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
@@ -25,6 +26,8 @@ interface CommandHeaderProps {
   onViewChange: (view: ViewMode) => void;
   onProjectChange: (id: string) => void;
   onUpload: () => void;
+  onCloseBuild: () => void;
+  canCloseBuild: boolean;
   onSearch: () => void;
   onToggleSidebar: () => void;
   onToggleDrawer: () => void;
@@ -49,6 +52,8 @@ export function CommandHeader({
   onViewChange,
   onProjectChange,
   onUpload,
+  onCloseBuild,
+  canCloseBuild,
   onSearch,
   onToggleSidebar,
   onToggleDrawer,
@@ -163,6 +168,20 @@ export function CommandHeader({
             );
           })}
         </div>
+
+        {canCloseBuild ? (
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={onCloseBuild}
+            className="gap-1.5 text-faint hover:text-red-300"
+            title="Remove this build from the workspace and from disk"
+            aria-label="Close build"
+          >
+            <Trash2 className="h-3.5 w-3.5" />
+            <span className="hidden xl:inline">Close build</span>
+          </Button>
+        ) : null}
 
         <Button
           variant="secondary"

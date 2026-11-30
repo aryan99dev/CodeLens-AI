@@ -80,9 +80,9 @@ npm install
 npm run dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000). The `codelens-core-engine` sample repo is loaded on first paint.
+Open [http://localhost:3000](http://localhost:3000). On launch the workspace shows the structure of the bundled `codelens-core-engine` and a prompt asks you to import your own project.
 
-To load your own code, click **Load .zip** or drag an archive anywhere onto the window. You do not need to configure an LLM — the app works end to end without one.
+To load your own code, click **Choose .zip** (or **Load .zip** later) or drag an archive anywhere onto the window. There is no archive size cap, and an imported build is kept until you press **Close build** — closing the app or the browser does not delete it. You do not need to configure an LLM — the app works end to end without one.
 
 Production build:
 
@@ -127,9 +127,9 @@ flowchart LR
   G --> H["Explain<br/>LLM if configured, AST otherwise"]
 ```
 
-**1. Ingest.** A ZIP is opened in the browser with JSZip. Before a single file is extracted, entries are checked for traversal (`../`), absolute paths, drive letters, and NUL bytes. Generated folders and lockfiles are skipped. The archive is capped at 25 MB compressed, 25 MB decompressed, 400 indexed files, and 512 KB per file. A declared-size check rejects zip bombs before materialising large entries. Only `.js`, `.jsx`, `.ts`, and `.tsx` are indexed.
+**1. Ingest.** A ZIP is opened in the browser with JSZip. Before a single file is extracted, entries are checked for traversal (`../`), absolute paths, drive letters, and NUL bytes. Generated folders and lockfiles are skipped. There is no compressed or decompressed archive cap; the limits are 2000 indexed files and 512 KB per file. A declared-size check rejects zip bombs before materialising large entries. Only `.js`, `.jsx`, `.ts`, and `.tsx` are indexed. The imported build is persisted in IndexedDB (the desktop webview keeps it across restarts) and only removed by **Close build**.
 
-**2. Parse.** Uploaded projects are sent to `/api/analyze`, where the TypeScript Compiler API walks each AST and records functions, classes, interfaces, types, enums, methods, and arrow functions with exact line ranges and signatures. If the API route is unavailable or the compiler throws on exotic syntax, a browser-side regex parser keeps the workspace functional instead of failing. The static desktop build has no API routes and always uses that browser parser for uploads.
+**2. Parse.** Uploaded projects of up to 400 files and 8 MB are sent to `/api/analyze`, where the TypeScript Compiler API walks each AST and records functions, classes, interfaces, types, enums, methods, and arrow functions with exact line ranges and signatures. Larger archives are parsed in the browser so the request route's body limits never reject them. If the API route is unavailable or the compiler throws on exotic syntax, the browser-side regex parser keeps the workspace functional instead of failing. The static desktop build has no API routes and always uses that browser parser for uploads.
 
 **3. Resolve.** A shared resolver (`analyzerCore.ts`) maps relative imports to real files, handling extensions and `/index` files. Unresolved imports become synthetic `external:package` nodes. Cycles are found with Tarjan's strongly connected components algorithm, so an entire circular group is marked, not just one edge.
 
@@ -161,11 +161,13 @@ The default model name in the code is `llama3.2` — **Meta's Llama 3.2, 3 billi
 | **Ollama** | When `OLLAMA_MODEL` or `OLLAMA_BASE_URL` is set | `OLLAMA_BASE_URL`, `OLLAMA_MODEL` | Whatever model you pull |
 | **OpenAI-compatible** | When `OPENAI_API_KEY` is set, or when picked in the desktop Settings dialog | `OPENAI_API_KEY`, `OPENAI_BASE_URL`, `OPENAI_MODEL` | Depends on the endpoint |
 
-Any server that implements `POST /chat/completions` works, including OpenAI, OpenRouter, Groq, LM Studio, vLLM, and llama.cpp's server. The request uses `temperature: 0.2`, a 25-second timeout, and a system prompt that instructs the model to answer only from the supplied context and cite `[filePath:line]`.
+Any server that implements `POST /chat/completions` works, including OpenAI, OpenRouter, Groq, LM Studio, vLLM, and llama.cpp's server. The Settings dialog ships presets for those five and accepts any other base URL, so any provider can be imported. The dialog's **Model** field doubles as a selector: press **load from endpoint** and it lists the models the server actually serves (Ollama `/api/tags`, otherwise `GET /models`). The request uses `temperature: 0.2`, a 25-second timeout, and a system prompt that instructs the model to answer only from the supplied context and cite `[filePath:line]`.
 
 In the packaged desktop app the web build's `/api/explain` route does not exist. The Tauri shell performs the same provider selection and request from Rust, reading configuration at runtime. Keys are never compiled into the executable, and the webview is only told whether a key is stored — never its value.
 
-Switching providers is a two-step affair: pick **Ollama** or **API** in the gear icon at the top of the AI panel, fill in the endpoint, model, and (for API) key, then press **Save**. The choice is written to `%USERPROFILE%\.codelens\config.json` as `CODELENS_PROVIDER` and applies to the very next question — no restart.
+Switching providers is a two-step affair: pick **Ollama** or **API** in the gear icon at the top of the AI panel, fill in the endpoint, choose or load a model, choose a **Thinking** level, add a key for hosted APIs, then press **Save**. The choice is written to `%USERPROFILE%\.codelens\config.json` as `CODELENS_PROVIDER` and `CODELENS_THINKING`, and applies to the very next question — no restart.
+
+**Thinking** is forwarded only when it is not `Off`: hosted OpenAI-compatible endpoints receive `reasoning_effort` (`low`, `medium`, `high`), which OpenAI reasoning models, OpenRouter, Groq and others understand; Ollama receives `think: true`, which it treats as on/off, so Low, Med and High are equivalent there. Endpoints that reject either field fall back to the deterministic AST answer, exactly like any other provider error.
 
 ### Choosing a local model
 
@@ -240,7 +242,8 @@ OLLAMA_MODEL=llama3.2:3b
 {
   "CODELENS_PROVIDER": "ollama",
   "OLLAMA_BASE_URL": "http://localhost:11434",
-  "OLLAMA_MODEL": "qwen2.5-coder:7b"
+  "OLLAMA_MODEL": "qwen2.5-coder:7b",
+  "CODELENS_THINKING": "off"
 }
 ```
 
@@ -333,7 +336,7 @@ codelens/
 | `src/app/layout.tsx` | Root layout. Loads Inter and JetBrains Mono through `next/font`, sets metadata and theme colour, imports React Flow's stylesheet and `globals.css`. |
 | `src/app/page.tsx` | The home route. Renders `<Workspace />`; no data fetching, so the shell is statically prerendered. |
 | `src/app/globals.css` | Design tokens (`canvas`, `panel`, `edge`, `ink`, `accent`, emerald, amber), base styles, custom scrollbars, React Flow dark overrides, and keyframe animations (pulse, scan, fade). |
-| `src/app/api/analyze/route.ts` | Server-side analysis endpoint. Validates paths and sizes (400 files, 25 MB total, 512 KB per file, 30 MB request), runs the TypeScript Compiler API analyzer, and falls back to the browser parser on failure. |
+| `src/app/api/analyze/route.ts` | Server-side analysis endpoint for archives up to 400 files / 8 MB. Validates paths and sizes, runs the TypeScript Compiler API analyzer, and falls back to the browser parser on failure. Larger uploads never reach it; the client parses them directly. |
 | `src/app/api/explain/route.ts` | AI endpoint. Sanitises the file context, resolves the configured provider, calls Ollama or an OpenAI-compatible endpoint with a 25-second timeout, and returns a deterministic AST answer if anything fails. |
 
 ### UI primitives
@@ -350,7 +353,7 @@ codelens/
 | File | What it is responsible for |
 | --- | --- |
 | `src/components/workspace/Workspace.tsx` | The orchestrator. Holds project, active file, view mode, layout, panel state, search, highlight, upload progress, drag-and-drop, and errors. Runs the GSAP boot timeline, keyboard shortcuts, ZIP handling, and project switching. |
-| `src/components/workspace/CommandHeader.tsx` | Top bar: project switcher, cycle/health badge, live metrics (files, symbols, edges, time, parser), Split/Graph/Inspector switch, Load .zip, search, and panel toggles. |
+| `src/components/workspace/CommandHeader.tsx` | Top bar: project switcher, cycle/health badge, live metrics (files, symbols, edges, time, parser), Split/Graph/Inspector switch, Load .zip, Close build for imported archives, search, and panel toggles. |
 | `src/components/workspace/FileExplorer.tsx` | Filterable file tree grouped by directory, with a count and file-type hint. |
 | `src/components/workspace/SymbolOutline.tsx` | Context panel for the active file: LOC, imports, exported and internal symbols, and every resolved import with its line. |
 | `src/components/workspace/DependencyGraph.tsx` | React Flow canvas with a custom file node, hierarchical/radial controls, legend, fit-view, GSAP node and edge animations, selection dimming, and double-click to open a file. |
@@ -359,6 +362,7 @@ codelens/
 | `src/components/workspace/AiMarkdown.tsx` | Minimal, safe markdown renderer for answers: headings, lists, code spans, tables, bold text, and `[path:line]` citations that become clickable buttons. |
 | `src/components/workspace/SymbolSearchModal.tsx` | `⌘K` command palette. Searches symbols, usages, and files with arrow-key navigation and Enter/Escape handling. |
 | `src/components/workspace/IngestionOverlay.tsx` | Full-screen five-stage indexing overlay with a GSAP progress bar, stage checklist, and the file name being processed. |
+| `src/components/workspace/StartupBuildPrompt.tsx` | Launch dialog that asks for a `.zip` or lets the user explore the bundled CodeLens engine already on screen. Skipped when a previous build is restored. |
 
 ### Analysis and data layer
 
@@ -370,9 +374,10 @@ codelens/
 | `src/lib/clientAnalyzer.ts` | Browser fallback parser using regex/heuristics. Produces the same `AnalysisResult` shape when the API route is unavailable or the compiler fails; this is the parser used by the static desktop build. |
 | `src/lib/desktopExplainer.ts` | Detects the Tauri webview and invokes the `explain_desktop` Rust command with the same grounding prompt used by the web API. Keeps desktop LLM calls and keys out of the page. |
 | `src/lib/desktopSettings.ts` | Typed bridge to the `get_llm_settings` / `save_llm_settings` commands. The API key never comes back through it — only a `has_api_key` flag. |
-| `src/components/workspace/LlmSettingsDialog.tsx` | In-app model settings: Ollama or any OpenAI-compatible endpoint, with base URL, model, and key fields, validation, save confirmation, and a warning when environment variables override the file. |
+| `src/components/workspace/LlmSettingsDialog.tsx` | In-app model settings: Ollama or any OpenAI-compatible endpoint (with presets for OpenAI, OpenRouter, Groq, LM Studio and vLLM), a model field plus a live "load from endpoint" model selector, a Thinking level selector, key handling, validation, save confirmation, and an environment-override warning. |
 | `src/lib/graphLayout.ts` | Converts analysis into React Flow nodes and edges. Builds layered hierarchical or radial coordinates, external package nodes, edge kinds/styles, and the connected-path set used for dimming. |
-| `src/lib/zipLoader.ts` | All upload safety: extension check, 25 MB archive cap, traversal and absolute-path rejection, ignored folders (`node_modules`, `.git`, `dist`, `.next`, etc.), binary detection, per-file and decompressed caps, common-root stripping, and the sample-to-ZIP helper. |
+| `src/lib/zipLoader.ts` | All upload safety: extension check, traversal and absolute-path rejection, ignored folders (`node_modules`, `.git`, `dist`, `.next`, etc.), binary detection, 2000-file and 512 KB-per-file guards, common-root stripping, and the sample-to-ZIP helper. No archive or decompressed size cap. |
+| `src/lib/projectStore.ts` | IndexedDB persistence for the imported build. Loaded on startup, rewritten after each import, and cleared only by **Close build**. |
 | `src/lib/projectPipeline.ts` | Turns file lists into `Project` objects. Caches sample repos, uploads to `/api/analyze` with a client fallback, creates uploaded projects, and picks a sensible entry file. |
 | `src/lib/deterministicExplainer.ts` | The no-LLM explainer. Builds grounded answers for explain, trace, bugs, exports, and custom questions, plus the shared LLM prompt and citation helper. |
 | `src/lib/utils.ts` | Small shared helpers: `cn` class merging, language detection, base/dir names, byte and millisecond formatting, pluralisation, clamping, truncation, and IDs. |
@@ -441,18 +446,18 @@ Graph interactions: scroll to zoom, drag the background to pan, click a node to 
 
 | Guard | Limit |
 | --- | --- |
-| Archive size | 25 MB compressed |
-| Decompressed size | 25 MB total |
-| Indexed files | 400 per project |
+| Archive size | No cap |
+| Decompressed size | No cap |
+| Indexed files | 2000 per project |
 | Single file | 512 KB |
-| Request body | 30 MB (API) |
+| Server analyzer request | 400 files / 8 MB (larger archives parse in the browser) |
 | Indexed extensions | `.ts`, `.tsx`, `.js`, `.jsx` |
 | Ignored directories | `node_modules`, `.git`, `dist`, `build`, `.next`, `coverage`, `.turbo`, `.cache`, `vendor` |
 | Ignored files | Minified bundles, source maps, `.d.ts`, lockfiles |
 | Path safety | Rejects `..`, absolute paths, Windows drive paths, NUL bytes, and double slashes |
 | Model context | 60,000 characters of code, 25-second timeout |
 
-Uploads are processed in memory and never persisted. With Ollama, model requests stay on your machine. With a hosted provider, only the active file context is sent. The desktop binary embeds no API keys or `.env` files; provider settings are read at runtime.
+Uploads are processed in memory and never leave the machine, but the active imported build is persisted in the app's local IndexedDB so it survives an app restart. Press **Close build** in the header to delete it; closing the window never does. With Ollama, model requests stay on your machine. With a hosted provider, only the active file context is sent. The desktop binary embeds no API keys or `.env` files; provider settings are read at runtime.
 
 ---
 
@@ -549,10 +554,10 @@ npm start
 That is the deterministic AST explainer. It means no provider answered. Check that `.env.local` exists, the Ollama server is running, and the model name matches `ollama list`. A 25-second timeout is the most common reason a local model falls back.
 
 **A large repository is slow to index**
-The cap is 400 files. Upload a single package or the `src` directory rather than a monorepo root.
+The cap is 2000 files and 512 KB per file, with no archive size cap. Upload a single package or the `src` directory rather than a monorepo root if the graph feels crowded.
 
 **A ZIP is rejected**
-It may contain only unsupported files, exceed the size limits, or include unsafe paths. The error message names the reason.
+It may contain only unsupported files or include unsafe paths. There is no size limit. The error message names the reason.
 
 **Desktop build fails with `link.exe` or `dlltool` errors**
 Rust is using the GNU toolchain or Git Bash's Unix `link`. Install Visual Studio Build Tools with the C++ workload and Windows SDK, then select MSVC: `rustup default stable-x86_64-pc-windows-msvc`. Reopen the terminal so the MSVC environment is picked up.

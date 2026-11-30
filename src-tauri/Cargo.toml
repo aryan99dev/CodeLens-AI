@@ -1,6 +1,6 @@
 [package]
 name = "codelens-ai"
-version = "1.0.0"
+version = "1.0.2"
 description = "CodeLens AI desktop shell"
 authors = ["CodeLens AI"]
 edition = "2021"

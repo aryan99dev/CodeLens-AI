@@ -1,0 +1,292 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  color-scheme: dark;
+  --accent: #38bdf8;
+  --panel: #111114;
+  --edge: #27272a;
+}
+
+* {
+  border-color: #27272a;
+}
+
+html,
+body {
+  height: 100%;
+}
+
+body {
+  background:
+    radial-gradient(1200px 600px at 15% -10%, rgba(56, 189, 248, 0.06), transparent 60%),
+    radial-gradient(900px 500px at 100% 0%, rgba(16, 185, 129, 0.035), transparent 55%),
+    #09090b;
+}
+
+::selection {
+  background: rgba(56, 189, 248, 0.28);
+  color: #f4f4f5;
+}
+
+/* Slim IDE scrollbars */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: #2f2f35 transparent;
+}
+*::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+*::-webkit-scrollbar-thumb {
+  background: #2b2b31;
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+*::-webkit-scrollbar-thumb:hover {
+  background: #3b3b43;
+  background-clip: padding-box;
+}
+
+@layer components {
+  .surface {
+    @apply border border-edge bg-panel;
+  }
+
+  .inset-surface {
+    @apply border border-edge-soft bg-[#0C0C0F];
+  }
+
+  .label-caps {
+    @apply font-mono text-[10px] font-medium uppercase tracking-[0.14em] text-faint;
+  }
+
+  .focus-ring {
+    @apply outline-none focus-visible:ring-1 focus-visible:ring-accent/70 focus-visible:ring-offset-0;
+  }
+}
+
+@layer utilities {
+  .thin-scrollbar {
+    scrollbar-width: thin;
+  }
+
+  .text-balance {
+    text-wrap: balance;
+  }
+
+  .mask-fade-b {
+    mask-image: linear-gradient(to bottom, black 85%, transparent);
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Code inspector                                                      */
+/* ------------------------------------------------------------------ */
+.code-line {
+  display: grid;
+  grid-template-columns: 52px minmax(0, 1fr);
+  min-height: 22px;
+  line-height: 22px;
+  border-left: 2px solid transparent;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.code-line:hover {
+  background: rgba(255, 255, 255, 0.022);
+}
+
+.code-line[data-active="true"] {
+  border-left-color: rgba(56, 189, 248, 0.55);
+  background: rgba(56, 189, 248, 0.045);
+}
+
+.code-line[data-in-range="true"] {
+  background: rgba(56, 189, 248, 0.035);
+}
+
+.code-gutter {
+  user-select: none;
+  text-align: right;
+  padding-right: 14px;
+  color: #52525b;
+  font-variant-numeric: tabular-nums;
+  border-right: 1px solid rgba(39, 39, 42, 0.55);
+}
+
+.code-line:hover .code-gutter {
+  color: #a1a1aa;
+}
+
+.code-line[data-active="true"] .code-gutter {
+  color: #38bdf8;
+}
+
+.token-comment {
+  color: #5b6472;
+  font-style: italic;
+}
+.token-string {
+  color: #86efac;
+}
+.token-keyword {
+  color: #7dd3fc;
+}
+.token-number {
+  color: #fbbf24;
+}
+.token-type {
+  color: #c4b5fd;
+}
+.token-plain {
+  color: #d4d4d8;
+}
+.token-punct {
+  color: #71717a;
+}
+
+.code-import-link {
+  color: #7dd3fc;
+  text-decoration: underline;
+  text-decoration-color: rgba(56, 189, 248, 0.35);
+  text-underline-offset: 3px;
+  border-radius: 3px;
+  cursor: pointer;
+}
+.code-import-link:hover {
+  background: rgba(56, 189, 248, 0.14);
+  text-decoration-color: #38bdf8;
+}
+
+/* ------------------------------------------------------------------ */
+/* React Flow                                                          */
+/* ------------------------------------------------------------------ */
+.react-flow {
+  --xy-background-color: transparent;
+  --xy-edge-label-background-color: #111114;
+  --xy-controls-button-background-color: #17171b;
+  --xy-controls-button-background-color-hover: #1f1f25;
+  --xy-controls-button-color: #a1a1aa;
+  --xy-controls-button-color-hover: #f4f4f5;
+  --xy-controls-button-border-color: #27272a;
+}
+
+.react-flow__attribution {
+  background: transparent !important;
+  color: #3f3f46 !important;
+  font-size: 9px;
+}
+
+.react-flow__controls {
+  border: 1px solid #27272a;
+  border-radius: 10px;
+  overflow: hidden;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
+}
+
+.react-flow__controls-button {
+  border-bottom: 1px solid #27272a;
+}
+
+.react-flow__handle {
+  width: 7px;
+  height: 7px;
+  border: 1px solid #0c0c0f;
+  background: #3f3f46;
+  transition: background-color 120ms ease;
+}
+
+.react-flow__node-fileNode:hover .react-flow__handle,
+.react-flow__node.selected .react-flow__handle {
+  background: #38bdf8;
+}
+
+.react-flow__node-fileNode {
+  cursor: pointer;
+}
+
+.react-flow__edge-path {
+  transition: opacity 160ms ease, stroke-width 160ms ease, stroke 160ms ease;
+}
+
+.react-flow__edge.dimmed {
+  opacity: 0.16;
+}
+
+.react-flow__edge.highlighted .react-flow__edge-path {
+  stroke-width: 2.1px;
+  filter: drop-shadow(0 0 4px rgba(56, 189, 248, 0.35));
+}
+
+.react-flow__node.dimmed {
+  opacity: 0.35;
+}
+
+.react-flow__node.selected .file-node {
+  border-color: rgba(56, 189, 248, 0.65);
+  box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.28), 0 14px 40px rgba(0, 0, 0, 0.5);
+}
+
+/* ------------------------------------------------------------------ */
+/* Misc                                                                */
+/* ------------------------------------------------------------------ */
+.ai-markdown p {
+  margin: 0 0 10px;
+}
+.ai-markdown p:last-child {
+  margin-bottom: 0;
+}
+.ai-markdown ul {
+  margin: 0 0 10px;
+  padding-left: 16px;
+  list-style: disc;
+}
+.ai-markdown li {
+  margin-bottom: 4px;
+}
+.ai-markdown li::marker {
+  color: #52525b;
+}
+.ai-markdown strong {
+  color: #f4f4f5;
+  font-weight: 600;
+}
+.ai-markdown table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 8px 0 12px;
+  font-size: 11px;
+}
+.ai-markdown th {
+  text-align: left;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: #71717a;
+  border-bottom: 1px solid #27272a;
+  padding: 6px 8px;
+}
+.ai-markdown td {
+  border-bottom: 1px solid rgba(39, 39, 42, 0.6);
+  padding: 6px 8px;
+  vertical-align: top;
+}
+
+@keyframes codelens-caret {
+  0%,
+  100% {
+    opacity: 0.2;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+.caret-blink {
+  animation: codelens-caret 1.1s ease-in-out infinite;
+}

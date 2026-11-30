@@ -93,6 +93,25 @@ npm start
 
 > If you previously ran a build with another Next.js version and see a missing vendor chunk, delete `.next` and rebuild. This project pins Next 14.2.35.
 
+### Windows desktop app
+
+The same UI is available as a native Windows window through **Tauri v2**. The web app keeps its API routes; the desktop build exports the frontend statically and calls a small Rust command for LLM requests instead.
+
+```bash
+npm install
+npm run desktop:dev     # Tauri window against the Next.js dev server
+npm run build:exe       # .exe + NSIS installer
+```
+
+Outputs (collected by the build script):
+
+- `dist/codelens-ai.exe` — portable application binary.
+- `dist/codelens-ai-setup.exe` — per-user NSIS installer.
+
+The first desktop build downloads the Rust dependency graph and takes several minutes. The packaged app does not need Node.js; it uses the WebView2 runtime included with current Windows versions.
+
+> Building on Windows requires Rust, the **MSVC** toolchain, and Visual Studio Build Tools with the C++ desktop workload and Windows SDK. The GitHub workflow uses `windows-latest`, which provides all of these.
+
 ---
 
 ## How it works
@@ -110,13 +129,13 @@ flowchart LR
 
 **1. Ingest.** A ZIP is opened in the browser with JSZip. Before a single file is extracted, entries are checked for traversal (`../`), absolute paths, drive letters, and NUL bytes. Generated folders and lockfiles are skipped. The archive is capped at 25 MB compressed, 25 MB decompressed, 400 indexed files, and 512 KB per file. A declared-size check rejects zip bombs before materialising large entries. Only `.js`, `.jsx`, `.ts`, and `.tsx` are indexed.
 
-**2. Parse.** Uploaded projects are sent to `/api/analyze`, where the TypeScript Compiler API walks each AST and records functions, classes, interfaces, types, enums, methods, and arrow functions with exact line ranges and signatures. If the API route is unavailable or the compiler throws on exotic syntax, a browser-side regex parser keeps the workspace functional instead of failing.
+**2. Parse.** Uploaded projects are sent to `/api/analyze`, where the TypeScript Compiler API walks each AST and records functions, classes, interfaces, types, enums, methods, and arrow functions with exact line ranges and signatures. If the API route is unavailable or the compiler throws on exotic syntax, a browser-side regex parser keeps the workspace functional instead of failing. The static desktop build has no API routes and always uses that browser parser for uploads.
 
 **3. Resolve.** A shared resolver (`analyzerCore.ts`) maps relative imports to real files, handling extensions and `/index` files. Unresolved imports become synthetic `external:package` nodes. Cycles are found with Tarjan's strongly connected components algorithm, so an entire circular group is marked, not just one edge.
 
 **4. Visualise.** `graphLayout.ts` turns the analysis into React Flow nodes in a layered left-to-right hierarchy or a radial ring. GSAP handles the entrance choreography and the edge-drawing animation. The header shows real parse metrics: files, symbols, edges, cycles, parser, and elapsed milliseconds.
 
-**5. Explain.** `/api/explain` receives the active file's code (up to 60,000 characters), its symbols, imports, and neighbour graph. If an LLM is configured it is called with a grounding prompt; if not — or if it errors, times out, or returns nothing — a deterministic AST answer is produced from the same context. The UI never shows a dead end.
+**5. Explain.** `/api/explain` receives the active file's code (up to 60,000 characters), its symbols, imports, and neighbour graph. If an LLM is configured it is called with a grounding prompt; if not — or if it errors, times out, or returns nothing — a deterministic AST answer is produced from the same context. The UI never shows a dead end. In the desktop build, the webview calls the `explain_desktop` Rust command instead; the prompt and fallback are identical, but the provider request is made by Rust so API keys never enter the page.
 
 <details>
 <summary><strong>Why sample repos show “client AST”</strong></summary>
@@ -143,6 +162,8 @@ The default model name in the code is `llama3.2` — **Meta's Llama 3.2, 3 billi
 | **OpenAI-compatible** | When `OPENAI_API_KEY` is set (takes priority over Ollama) | `OPENAI_API_KEY`, `OPENAI_BASE_URL`, `OPENAI_MODEL` | Depends on the endpoint |
 
 Any server that implements `POST /chat/completions` works, including OpenAI, OpenRouter, Groq, LM Studio, vLLM, and llama.cpp's server. The request uses `temperature: 0.2`, a 25-second timeout, and a system prompt that instructs the model to answer only from the supplied context and cite `[filePath:line]`.
+
+In the packaged desktop app the web build's `/api/explain` route does not exist. The Tauri shell performs the same provider selection and request from Rust, reading configuration at runtime. Keys are never compiled into the executable or passed into the webview.
 
 ### Choosing a local model
 
@@ -188,13 +209,43 @@ OPENAI_MODEL=gpt-4o-mini
 
 If both providers are configured, the OpenAI-compatible one wins. Requests are server-side only; the key is never exposed to the browser.
 
+### Desktop app configuration
+
+The packaged app reads configuration on every request, in this order:
+
+1. **Real environment variables** — useful for launching from a terminal or CI.
+2. **A `.env` file next to `CodeLens AI.exe`** — no rebuild required.
+3. **`%USERPROFILE%\.codelens\config.json`** (or `~/.codelens/config.json`).
+
+Values from a higher-priority source win. Use the same key names as the web app:
+
+```dotenv
+# .env next to CodeLens AI.exe
+OPENAI_API_KEY=sk-...
+OPENAI_BASE_URL=https://api.openai.com/v1
+OPENAI_MODEL=gpt-4o-mini
+
+# or, for a local model
+OLLAMA_BASE_URL=http://localhost:11434
+OLLAMA_MODEL=llama3.2:3b
+```
+
+```json
+{
+  "OLLAMA_BASE_URL": "http://localhost:11434",
+  "OLLAMA_MODEL": "qwen2.5-coder:7b"
+}
+```
+
+Save the second example as `%USERPROFILE%\.codelens\config.json`. Restart the app after changing configuration. Nothing in `.env`, `.env.local`, or the user config is bundled into the `.exe`; only `NEXT_PUBLIC_*` variables can ever reach a Next.js client bundle, and this project uses none.
+
 ### What gets sent to the model
 
 Only the active file and its immediate context: the file path, source code, exported and internal symbols, resolved imports, and one-hop neighbours. Uploaded project contents are not sent wholesale, and the prompt is capped at 60,000 characters of code. This keeps requests small, cheap, and focused.
 
 ### When the model is not used
 
-The deterministic explainer runs in three cases: no provider is configured, the provider returns a non-OK response, or the call exceeds 25 seconds. It produces structured answers — summary, public surface, dependency context, cycles, and likely review hotspots — with real citations. That is why the demo works out of the box with no key and no GPU.
+The deterministic explainer runs in three cases: no provider is configured, the provider returns a non-OK response, or the call exceeds 25 seconds. It produces structured answers — summary, public surface, dependency context, cycles, and likely review hotspots — with real citations. That is why the demo works out of the box with no key and no GPU. In the desktop app, an unconfigured provider simply produces the same AST answer; the UI stays usable.
 
 ---
 
@@ -215,6 +266,18 @@ The deterministic explainer runs in three cases: no provider is configured, the 
 This is a normal Next.js app. The production page is prerendered and ships about **251 kB of first-load JavaScript**. Indexing is CPU-bound TypeScript parsing; a few hundred small files finish in milliseconds to a couple of seconds.
 
 **Is it hard to run?** No. The application itself runs on an ordinary laptop with 4 GB of RAM. If you skip the LLM — which is fully supported — you need no GPU, no key, and no internet after `npm install`.
+
+### Running the packaged Windows app
+
+| | Requirement |
+| --- | --- |
+| OS | Windows 10 or 11, 64-bit |
+| Runtime | WebView2 (already present on current Windows) |
+| Node.js | Not required |
+| GPU | Not required |
+| Download | The `.exe` plus WebView2 assets; the NSIS installer is the smaller choice |
+
+Building the desktop app locally is the only heavy step: install Visual Studio Build Tools with **Desktop development with C++** and the Windows SDK, use the MSVC Rust toolchain (`rustup default stable-x86_64-pc-windows-msvc`), and budget a few GB for the Rust `target` cache plus several minutes for the first compile. GitHub Actions handles this on a clean `windows-latest` runner.
 
 ### Running a local model (optional)
 
@@ -237,13 +300,16 @@ Two practical limits matter more than raw specs:
 
 ```
 codelens/
+├─ .github/workflows/         Windows release automation
 ├─ docs/screenshots/          README images (5 PNGs)
+├─ scripts/                   Desktop static-export build helper
 ├─ src/
 │  ├─ app/                    Next.js App Router entry points and API routes
 │  ├─ components/
 │  │  ├─ ui/                  Small shadcn-style primitives
 │  │  └─ workspace/           The entire application UI
 │  └─ lib/                    Analysis, graph, ZIP, AI, and sample logic
+├─ src-tauri/                 Tauri v2 desktop shell (Rust + config + icons)
 ├─ .env.example               Documented optional LLM variables
 ├─ components.json            shadcn/ui metadata
 ├─ next.config.mjs
@@ -282,7 +348,7 @@ codelens/
 | `src/components/workspace/SymbolOutline.tsx` | Context panel for the active file: LOC, imports, exported and internal symbols, and every resolved import with its line. |
 | `src/components/workspace/DependencyGraph.tsx` | React Flow canvas with a custom file node, hierarchical/radial controls, legend, fit-view, GSAP node and edge animations, selection dimming, and double-click to open a file. |
 | `src/components/workspace/CodeViewer.tsx` | Source view with line numbers, a custom tokenizer for TS/JS, clickable import specifiers, symbol badges on definitions, active-line highlighting, scroll-to-line, and a pulse effect when jumping from a citation. |
-| `src/components/workspace/AiExplainerPanel.tsx` | The assistant. Shows attached context, quick actions (explain, trace, bugs, exports), chat history, provider badge, pending state, and error handling. Calls `/api/explain` and links citations back to the code. |
+| `src/components/workspace/AiExplainerPanel.tsx` | The assistant. Shows attached context, quick actions (explain, trace, bugs, exports), chat history, provider badge, pending state, and error handling. Calls `/api/explain` on the web or the Rust bridge on desktop, and links citations back to the code. |
 | `src/components/workspace/AiMarkdown.tsx` | Minimal, safe markdown renderer for answers: headings, lists, code spans, tables, bold text, and `[path:line]` citations that become clickable buttons. |
 | `src/components/workspace/SymbolSearchModal.tsx` | `⌘K` command palette. Searches symbols, usages, and files with arrow-key navigation and Enter/Escape handling. |
 | `src/components/workspace/IngestionOverlay.tsx` | Full-screen five-stage indexing overlay with a GSAP progress bar, stage checklist, and the file name being processed. |
@@ -294,7 +360,8 @@ codelens/
 | `src/lib/types.ts` | The shared contract: `Project`, `FileAnalysis`, `SymbolInfo`, `ImportRecord`, `DependencyEdge`, `UsageRecord`, `AnalysisMetrics`, `ViewMode`, explain request/response, and chat message types. |
 | `src/lib/analyzer.ts` | Server parser built on the TypeScript Compiler API. Extracts symbols with signatures and line ranges, imports (including type-only), exports, and usage references. |
 | `src/lib/analyzerCore.ts` | Parser-independent core: path normalisation, relative import resolution (extensions and `/index`), external keys, edge construction, Tarjan SCC cycle detection, usage matching, and metrics. |
-| `src/lib/clientAnalyzer.ts` | Browser fallback parser using regex/heuristics. Produces the same `AnalysisResult` shape when the API route is unavailable or the compiler fails. |
+| `src/lib/clientAnalyzer.ts` | Browser fallback parser using regex/heuristics. Produces the same `AnalysisResult` shape when the API route is unavailable or the compiler fails; this is the parser used by the static desktop build. |
+| `src/lib/desktopExplainer.ts` | Detects the Tauri webview and invokes the `explain_desktop` Rust command with the same grounding prompt used by the web API. Keeps desktop LLM calls and keys out of the page. |
 | `src/lib/graphLayout.ts` | Converts analysis into React Flow nodes and edges. Builds layered hierarchical or radial coordinates, external package nodes, edge kinds/styles, and the connected-path set used for dimming. |
 | `src/lib/zipLoader.ts` | All upload safety: extension check, 25 MB archive cap, traversal and absolute-path rejection, ignored folders (`node_modules`, `.git`, `dist`, `.next`, etc.), binary detection, per-file and decompressed caps, common-root stripping, and the sample-to-ZIP helper. |
 | `src/lib/projectPipeline.ts` | Turns file lists into `Project` objects. Caches sample repos, uploads to `/api/analyze` with a client fallback, creates uploaded projects, and picks a sensible entry file. |
@@ -313,9 +380,9 @@ codelens/
 
 | File | What it is responsible for |
 | --- | --- |
-| `package.json` | Dependencies (Next 14, React 18, React Flow, GSAP, JSZip, lucide, cva) and scripts: `dev`, `build`, `start`, `lint`, `typecheck`. |
+| `package.json` | Dependencies (Next 14, React 18, React Flow, GSAP, JSZip, Tauri API, lucide, cva) and scripts: `dev`, `build`, `start`, `lint`, `typecheck`, `build:desktop`, `desktop:dev`, `build:exe`. |
 | `package-lock.json` | Locked dependency tree for reproducible installs. |
-| `next.config.mjs` | Enables React strict mode and keeps the TypeScript compiler external to the server bundle. |
+| `next.config.mjs` | Enables React strict mode and keeps the TypeScript compiler external to the server bundle. When `CODELENS_DESKTOP=1`, switches to `output: "export"` with unoptimized images for Tauri. |
 | `tsconfig.json` | Strict TypeScript, bundler resolution, `@/*` path alias to `src/*`. |
 | `tsconfig.tsbuildinfo` | Incremental typecheck cache generated by `tsc`; not source. |
 | `tailwind.config.ts` | Content globs, custom colour tokens, font variables, shadows, and animations used across the workspace. |
@@ -326,6 +393,23 @@ codelens/
 | `.gitignore` | Excludes `node_modules`, `.next`, build output, TypeScript caches, and `.env`/`.env.local` files. |
 | `next-env.d.ts` | Next.js ambient type references, generated on install/build. |
 | `docs/screenshots/*.png` | The five UI screenshots used in this README. |
+| `scripts/build-desktop.mjs` | Runs the Next.js build with `CODELENS_DESKTOP=1`, producing the static `out/` directory consumed by Tauri. |
+| `scripts/collect-artifacts.mjs` | Copies the Tauri executable and NSIS installer to `dist/codelens-ai.exe` and `dist/codelens-ai-setup.exe`. |
+| `.github/workflows/release.yml` | Builds the Windows app and installer on `windows-latest`, uploads workflow artifacts, and publishes a GitHub Release for `v*` tags. |
+
+### Desktop shell
+
+| File | What it is responsible for |
+| --- | --- |
+| `src-tauri/tauri.conf.json` | Tauri v2 app config: Next dev URL, static `out/` frontend, window size, NSIS target, icons, and installer options. |
+| `src-tauri/Cargo.toml` | Rust crate `codelens-ai` with Tauri 2, serde, serde_json, and ureq (HTTP client). |
+| `src-tauri/Cargo.lock` | Pinned Rust dependency graph for reproducible builds. |
+| `src-tauri/build.rs` | Standard Tauri build script. |
+| `src-tauri/src/main.rs` | Windows entry point; hides the console in release builds. |
+| `src-tauri/src/lib.rs` | Tauri setup and the `explain_desktop` command. Reads provider config from env, sibling `.env`, or `~/.codelens/config.json`, then calls Ollama or an OpenAI-compatible endpoint. |
+| `src-tauri/capabilities/default.json` | Tauri capability for the `main` window (core permissions only). |
+| `src-tauri/icons/*` | Generated Windows/macOS icon set used by the bundle and installer. |
+| `src-tauri/app-icon.jpg` | 1024px source artwork for regenerating icons with `npx tauri icon`. |
 
 ---
 
@@ -359,7 +443,68 @@ Graph interactions: scroll to zoom, drag the background to pan, click a node to 
 | Path safety | Rejects `..`, absolute paths, Windows drive paths, NUL bytes, and double slashes |
 | Model context | 60,000 characters of code, 25-second timeout |
 
-Uploads are processed in memory and never persisted. With Ollama, model requests stay on your machine. With a hosted provider, only the active file context is sent.
+Uploads are processed in memory and never persisted. With Ollama, model requests stay on your machine. With a hosted provider, only the active file context is sent. The desktop binary embeds no API keys or `.env` files; provider settings are read at runtime.
+
+---
+
+## Desktop packaging and releases
+
+The Windows build is a Tauri v2 shell around a static Next.js export:
+
+1. `npm run build:desktop` sets `CODELENS_DESKTOP=1`, builds the app with `output: "export"`, and writes `out/`. Route handlers are not emitted, so the desktop bundle contains only static assets.
+2. In the webview, detection of `__TAURI_INTERNALS__` routes analysis through the browser parser and AI requests through `invoke("explain_desktop")`.
+3. The Rust command reads `OPENAI_*` / `OLLAMA_*` settings from the environment, a `.env` beside the executable, or `%USERPROFILE%\.codelens\config.json`, then performs the HTTP request. Keys stay in the Rust process.
+
+### Build locally on Windows
+
+Prerequisites:
+
+- Node.js 18.17+ and npm.
+- Rust with the **MSVC** toolchain: `rustup default stable-x86_64-pc-windows-msvc`.
+- Visual Studio Build Tools with **Desktop development with C++** and the Windows 10/11 SDK.
+- WebView2 runtime (present on current Windows 10/11).
+
+```bash
+npm ci
+npm run build:desktop   # verify the static export alone
+npm run build:exe       # Tauri release build + NSIS installer
+```
+
+Artifacts:
+
+- `dist/codelens-ai.exe`
+- `dist/codelens-ai-setup.exe`
+
+The collector copies from `src-tauri/target/release/` and normalizes the installer name, which can vary slightly by Tauri version. The installer is not code-signed, so Windows SmartScreen may warn on first launch.
+
+### GitHub Actions release workflow
+
+`.github/workflows/release.yml` runs on every `v*` tag and on manual dispatch, with `contents: write` permission:
+
+1. Checks out the repo and installs Node 20 dependencies with `npm ci`.
+2. Installs stable Rust and caches `src-tauri` builds.
+3. Runs `npm run build:exe` on `windows-latest`.
+4. Uploads both executables as workflow artifacts and, for tag pushes, publishes a GitHub Release with generated notes.
+
+### Publishing a release
+
+```bash
+git add .
+git commit -m "Add Windows desktop packaging and release workflow"
+git push origin main
+
+git tag v1.0.0
+git push origin v1.0.0
+```
+
+Pushing the tag is what triggers the workflow. To retry a release, bump the version in `package.json` and `src-tauri/tauri.conf.json` (keep them in sync), or delete and re-push the tag:
+
+```bash
+git tag -d v1.0.0
+git push origin :refs/tags/v1.0.0
+git tag v1.0.0
+git push origin v1.0.0
+```
 
 ---
 
@@ -372,8 +517,11 @@ Uploads are processed in memory and never persisted. With Ollama, model requests
 | `npm start` | Serve the production build |
 | `npm run lint` | Run ESLint (`next/core-web-vitals`) |
 | `npm run typecheck` | Run `tsc --noEmit` |
+| `npm run build:desktop` | Build the static Tauri frontend into `out/` |
+| `npm run desktop:dev` | Open the Tauri window against the Next.js dev server |
+| `npm run build:exe` | Build the Windows release binary and NSIS installer, then copy both to `dist/` |
 
-This repository is verified with `npx tsc --noEmit`, `npx next lint`, and `npm run build`. The UI screenshots above were captured from the production build.
+This repository is verified with `npx tsc --noEmit`, `npx next lint`, `npm run build`, and `npm run build:desktop`. The UI screenshots above were captured from the production web build. The Tauri Rust compile requires the MSVC Build Tools described above; the GitHub workflow builds it on `windows-latest`.
 
 ---
 
@@ -397,8 +545,17 @@ The cap is 400 files. Upload a single package or the `src` directory rather than
 **A ZIP is rejected**
 It may contain only unsupported files, exceed the size limits, or include unsafe paths. The error message names the reason.
 
+**Desktop build fails with `link.exe` or `dlltool` errors**
+Rust is using the GNU toolchain or Git Bash's Unix `link`. Install Visual Studio Build Tools with the C++ workload and Windows SDK, then select MSVC: `rustup default stable-x86_64-pc-windows-msvc`. Reopen the terminal so the MSVC environment is picked up.
+
+**Desktop AI returns the AST fallback**
+The Rust shell found no provider. Put `OLLAMA_MODEL` or `OPENAI_API_KEY` in the environment, a `.env` next to the executable, or `%USERPROFILE%\.codelens\config.json`, then restart the app. The web app keeps using `.env.local` through Next.js.
+
+**Desktop uploads show `client AST`**
+Expected: the static bundle has no server parser. The same symbols and graph are built with the browser fallback; for maximum parser fidelity on large archives, use the web build.
+
 ---
 
 <div align="center">
-<sub>Built with Next.js, the TypeScript Compiler API, React Flow, and GSAP. The LLM is optional by design.</sub>
+<sub>Built with Next.js, the TypeScript Compiler API, React Flow, GSAP, and Tauri. The LLM is optional by design.</sub>
 </div>

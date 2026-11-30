@@ -1,6 +1,7 @@
 import type { AnalysisResult, Project, SourceFileInput } from "@/lib/types";
 import { buildFileMap } from "@/lib/analyzerCore";
 import { analyzeOnClient } from "@/lib/clientAnalyzer";
+import { isDesktopShell } from "@/lib/desktopExplainer";
 import { SAMPLE_REPOSITORIES, getSampleRepository } from "@/lib/samples";
 
 const sampleCache = new Map<string, Project>();
@@ -61,6 +62,11 @@ export async function analyzeUploadedFiles(
   files: SourceFileInput[],
   projectName: string,
 ): Promise<UploadAnalysis> {
+  // The static Tauri bundle has no /api/analyze route; parse in the webview.
+  if (isDesktopShell()) {
+    return { analysis: analyzeOnClient(files, projectName), transport: "client" };
+  }
+
   try {
     const response = await fetch("/api/analyze", {
       method: "POST",

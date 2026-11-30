@@ -12,3 +12,9 @@ npm-debug.log*
 *.tsbuildinfo
 next-env.d.ts
 .freebuff
+# Desktop packaging artifacts
+dist/
+out/
+*.exe
+src-tauri/target/
+src-tauri/gen/

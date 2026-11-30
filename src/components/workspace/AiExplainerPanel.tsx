@@ -18,6 +18,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { AiMarkdown } from "@/components/workspace/AiMarkdown";
 import { explainDeterministically } from "@/lib/deterministicExplainer";
+import { explainInDesktopShell, isDesktopShell } from "@/lib/desktopExplainer";
 import { cn, dirName, uid } from "@/lib/utils";
 import type {
   ChatMessage,
@@ -141,13 +142,22 @@ export function AiExplainerPanel({
       setInput("");
 
       try {
-        const response = await fetch("/api/explain", {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify(request),
-        });
-        if (!response.ok) throw new Error(`explain route responded ${response.status}`);
-        const payload = (await response.json()) as ExplainResponse;
+        let payload: ExplainResponse;
+
+        if (isDesktopShell()) {
+          // The desktop bundle has no API routes; Rust reads the provider config
+          // from env, a .env next to the .exe, or ~/.codelens/config.json.
+          payload = await explainInDesktopShell(request, mode);
+        } else {
+          const response = await fetch("/api/explain", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify(request),
+          });
+          if (!response.ok) throw new Error(`explain route responded ${response.status}`);
+          payload = (await response.json()) as ExplainResponse;
+        }
+
         setProvider(payload.provider);
         setModel(payload.model);
         setMessages((previous) =>

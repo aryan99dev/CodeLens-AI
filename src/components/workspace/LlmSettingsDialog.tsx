@@ -1,0 +1,349 @@
+"use client";
+
+import { useCallback, useEffect, useState } from "react";
+import { createPortal } from "react-dom";
+import { AlertTriangle, Check, Loader2, Plug, Server, X } from "lucide-react";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import {
+  getLlmSettings,
+  saveLlmSettings,
+  type LlmProvider,
+  type LlmSettingsView,
+} from "@/lib/desktopSettings";
+import { cn } from "@/lib/utils";
+
+interface LlmSettingsDialogProps {
+  open: boolean;
+  onClose: () => void;
+}
+
+const PROVIDERS: Array<{ value: LlmProvider; label: string; icon: typeof Server; hint: string }> = [
+  { value: "ollama", label: "Ollama", icon: Server, hint: "Local model on your machine" },
+  { value: "openai-compatible", label: "API", icon: Plug, hint: "OpenAI, OpenRouter, Groq, LM Studio…" },
+];
+
+export function LlmSettingsDialog({ open, onClose }: LlmSettingsDialogProps) {
+  const [settings, setSettings] = useState<LlmSettingsView | null>(null);
+  const [provider, setProvider] = useState<LlmProvider>("ollama");
+  const [ollamaBaseUrl, setOllamaBaseUrl] = useState("");
+  const [ollamaModel, setOllamaModel] = useState("");
+  const [openaiBaseUrl, setOpenaiBaseUrl] = useState("");
+  const [openaiModel, setOpenaiModel] = useState("");
+  const [apiKey, setApiKey] = useState("");
+  const [clearKey, setClearKey] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [justSaved, setJustSaved] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    let cancelled = false;
+    setBusy(true);
+    setError(null);
+    setJustSaved(false);
+    setApiKey("");
+    setClearKey(false);
+
+    void getLlmSettings()
+      .then((view) => {
+        if (cancelled) return;
+        setSettings(view);
+        setProvider(view.provider_choice);
+        setOllamaBaseUrl(view.ollama_base_url);
+        setOllamaModel(view.ollama_model);
+        setOpenaiBaseUrl(view.openai_base_url);
+        setOpenaiModel(view.openai_model);
+      })
+      .catch((cause: unknown) => {
+        if (!cancelled) setError(cause instanceof Error ? cause.message : String(cause));
+      })
+      .finally(() => {
+        if (!cancelled) setBusy(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [onClose, open]);
+
+  const save = useCallback(async () => {
+    if (busy) return;
+
+    const model = provider === "ollama" ? ollamaModel.trim() : openaiModel.trim();
+    if (!model) {
+      setError(provider === "ollama" ? "Enter an Ollama model name." : "Enter a model name.");
+      return;
+    }
+    const hasSavedKey = Boolean(settings?.has_api_key) && !clearKey;
+    if (provider === "openai-compatible" && !hasSavedKey && !apiKey.trim()) {
+      setError("Enter an API key for this endpoint.");
+      return;
+    }
+
+    setBusy(true);
+    setError(null);
+    try {
+      const view = await saveLlmSettings({
+        provider,
+        ollama_base_url: ollamaBaseUrl.trim(),
+        ollama_model: ollamaModel.trim(),
+        openai_base_url: openaiBaseUrl.trim(),
+        openai_model: openaiModel.trim(),
+        api_key: clearKey ? "" : apiKey.trim() ? apiKey.trim() : null,
+      });
+      setSettings(view);
+      setApiKey("");
+      setClearKey(false);
+      setJustSaved(true);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setBusy(false);
+    }
+  }, [
+    apiKey,
+    busy,
+    clearKey,
+    ollamaBaseUrl,
+    ollamaModel,
+    openaiBaseUrl,
+    openaiModel,
+    provider,
+    settings?.has_api_key,
+  ]);
+
+  if (!open || typeof document === "undefined") return null;
+
+  const isOllama = provider === "ollama";
+  const keyStored = Boolean(settings?.has_api_key) && !clearKey;
+  const providerLabel = isOllama ? "Ollama local" : "API endpoint";
+
+  return createPortal(
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center px-4"
+      role="dialog"
+      aria-modal="true"
+      aria-label="AI model settings"
+    >
+      <button
+        type="button"
+        aria-label="Close settings"
+        className="absolute inset-0 cursor-default bg-black/65 backdrop-blur-[3px]"
+        onClick={onClose}
+      />
+
+      <div className="relative flex max-h-[88vh] w-full max-w-[430px] flex-col overflow-hidden rounded-xl border border-edge bg-panel shadow-[0_30px_90px_rgba(0,0,0,0.65)]">
+        <div className="flex h-11 shrink-0 items-center gap-2 border-b border-edge px-3.5">
+          <div className="grid h-6 w-6 place-items-center rounded border border-accent/25 bg-accent/10">
+            <Plug className="h-3 w-3 text-accent" />
+          </div>
+          <div className="min-w-0">
+            <p className="text-[11.5px] font-medium leading-tight text-ink">AI model</p>
+            <p className="font-mono text-[9px] leading-tight text-faint">{providerLabel}</p>
+          </div>
+          <Badge variant={settings?.error ? "amber" : "emerald"} className="ml-auto">
+            <span
+              className={cn("h-1 w-1 rounded-full", settings?.error ? "bg-amber" : "bg-emerald")}
+            />
+            {settings?.error ? "not configured" : "ready"}
+          </Badge>
+          <Button variant="ghost" size="icon-sm" onClick={onClose} aria-label="Close settings">
+            <X className="h-3.5 w-3.5" />
+          </Button>
+        </div>
+
+        <div className="thin-scrollbar min-h-0 flex-1 space-y-3.5 overflow-y-auto px-3.5 py-3">
+          <div className="grid grid-cols-2 gap-1.5">
+            {PROVIDERS.map((option) => {
+              const Icon = option.icon;
+              const active = provider === option.value;
+              return (
+                <button
+                  key={option.value}
+                  type="button"
+                  onClick={() => {
+                    setProvider(option.value);
+                    setError(null);
+                    setJustSaved(false);
+                  }}
+                  aria-pressed={active}
+                  className={cn(
+                    "flex flex-col gap-1 rounded-lg border px-2.5 py-2 text-left transition-colors",
+                    active
+                      ? "border-accent/40 bg-accent/10"
+                      : "border-edge bg-[#0C0C0F] hover:border-zinc-600",
+                  )}
+                >
+                  <span className="flex items-center gap-1.5">
+                    <Icon className={cn("h-3.5 w-3.5", active ? "text-accent" : "text-faint")} />
+                    <span className={cn("text-[11px]", active ? "text-accent" : "text-muted")}>
+                      {option.label}
+                    </span>
+                  </span>
+                  <span className="font-mono text-[8.5px] leading-tight text-faint">{option.hint}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          {isOllama ? (
+            <>
+              <label className="block">
+                <span className="mb-1 block font-mono text-[9px] uppercase tracking-wider text-faint">
+                  Base URL
+                </span>
+                <Input
+                  value={ollamaBaseUrl}
+                  onChange={(event) => setOllamaBaseUrl(event.target.value)}
+                  placeholder="http://localhost:11434"
+                  spellCheck={false}
+                  autoComplete="off"
+                />
+              </label>
+              <label className="block">
+                <span className="mb-1 block font-mono text-[9px] uppercase tracking-wider text-faint">
+                  Model
+                </span>
+                <Input
+                  value={ollamaModel}
+                  onChange={(event) => setOllamaModel(event.target.value)}
+                  placeholder="llama3.2"
+                  spellCheck={false}
+                  autoComplete="off"
+                />
+                <span className="mt-1 block font-mono text-[8.5px] leading-relaxed text-faint">
+                  Any pulled model, e.g. qwen2.5-coder:7b. Pull it first:{" "}
+                  <span className="text-muted">ollama pull qwen2.5-coder:7b</span>
+                </span>
+              </label>
+            </>
+          ) : (
+            <>
+              <label className="block">
+                <span className="mb-1 block font-mono text-[9px] uppercase tracking-wider text-faint">
+                  Base URL
+                </span>
+                <Input
+                  value={openaiBaseUrl}
+                  onChange={(event) => setOpenaiBaseUrl(event.target.value)}
+                  placeholder="https://api.openai.com/v1"
+                  spellCheck={false}
+                  autoComplete="off"
+                />
+                <span className="mt-1 block font-mono text-[8.5px] leading-relaxed text-faint">
+                  Any OpenAI-compatible endpoint — the path <span className="text-muted">/chat/completions</span>{" "}
+                  is appended.
+                </span>
+              </label>
+              <label className="block">
+                <span className="mb-1 block font-mono text-[9px] uppercase tracking-wider text-faint">
+                  Model
+                </span>
+                <Input
+                  value={openaiModel}
+                  onChange={(event) => setOpenaiModel(event.target.value)}
+                  placeholder="gpt-4o-mini"
+                  spellCheck={false}
+                  autoComplete="off"
+                />
+              </label>
+              <label className="block">
+                <span className="mb-1 block font-mono text-[9px] uppercase tracking-wider text-faint">
+                  API key
+                </span>
+                <Input
+                  type="password"
+                  value={apiKey}
+                  onChange={(event) => {
+                    setApiKey(event.target.value);
+                    if (event.target.value) setClearKey(false);
+                  }}
+                  placeholder={keyStored ? "•••••••• saved — leave blank to keep" : "sk-…"}
+                  spellCheck={false}
+                  autoComplete="off"
+                />
+                <span className="mt-1 flex items-center gap-2 font-mono text-[8.5px] leading-relaxed text-faint">
+                  {keyStored ? (
+                    <>
+                      <span className="text-emerald">key stored</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setClearKey(true);
+                          setApiKey("");
+                        }}
+                        className="text-faint underline decoration-dotted hover:text-red-300"
+                      >
+                        remove
+                      </button>
+                    </>
+                  ) : (
+                    <>Stored on this machine only, never in the app bundle.</>
+                  )}
+                </span>
+              </label>
+            </>
+          )}
+
+          {settings?.env_overrides.length ? (
+            <p className="flex items-start gap-1.5 rounded-md border border-amber/25 bg-amber/[0.07] px-2 py-1.5 font-mono text-[8.5px] leading-relaxed text-amber/90">
+              <AlertTriangle className="mt-px h-3 w-3 shrink-0" />
+              <span>
+                {settings.env_overrides.join(", ")} come from the environment and override this file.
+              </span>
+            </p>
+          ) : null}
+
+          {error ? (
+            <p className="rounded-md border border-red-500/25 bg-red-500/[0.07] px-2 py-1.5 text-[10px] leading-relaxed text-red-300">
+              {error}
+            </p>
+          ) : null}
+
+          {settings?.error && !error ? (
+            <p className="rounded-md border border-edge bg-white/[0.02] px-2 py-1.5 text-[10px] leading-relaxed text-faint">
+              {settings.error}
+            </p>
+          ) : null}
+
+          {justSaved && settings ? (
+            <p className="flex items-center gap-1.5 font-mono text-[9px] text-emerald">
+              <Check className="h-3 w-3" />
+              saved · next question uses {settings.model || "the configured model"}
+            </p>
+          ) : null}
+        </div>
+
+        <div className="shrink-0 border-t border-edge px-3.5 py-2.5">
+          <p
+            className="truncate font-mono text-[8px] text-faint"
+            title={settings?.config_path ?? ""}
+          >
+            {settings?.config_path ?? "~/.codelens/config.json"}
+          </p>
+          <div className="mt-2 flex items-center justify-end gap-1.5">
+            <Button variant="ghost" size="sm" onClick={onClose}>
+              Close
+            </Button>
+            <Button variant="solid" size="sm" onClick={() => void save()} disabled={busy}>
+              {busy ? <Loader2 className="h-3 w-3 animate-spin" /> : null}
+              {busy ? "Saving…" : "Save"}
+            </Button>
+          </div>
+        </div>
+      </div>
+    </div>,
+    document.body,
+  );
+}

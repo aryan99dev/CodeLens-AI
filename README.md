@@ -159,11 +159,13 @@ The default model name in the code is `llama3.2` — **Meta's Llama 3.2, 3 billi
 | --- | --- | --- | --- |
 | **Deterministic AST** | Always available; default when nothing else is configured | none | **0** |
 | **Ollama** | When `OLLAMA_MODEL` or `OLLAMA_BASE_URL` is set | `OLLAMA_BASE_URL`, `OLLAMA_MODEL` | Whatever model you pull |
-| **OpenAI-compatible** | When `OPENAI_API_KEY` is set (takes priority over Ollama) | `OPENAI_API_KEY`, `OPENAI_BASE_URL`, `OPENAI_MODEL` | Depends on the endpoint |
+| **OpenAI-compatible** | When `OPENAI_API_KEY` is set, or when picked in the desktop Settings dialog | `OPENAI_API_KEY`, `OPENAI_BASE_URL`, `OPENAI_MODEL` | Depends on the endpoint |
 
 Any server that implements `POST /chat/completions` works, including OpenAI, OpenRouter, Groq, LM Studio, vLLM, and llama.cpp's server. The request uses `temperature: 0.2`, a 25-second timeout, and a system prompt that instructs the model to answer only from the supplied context and cite `[filePath:line]`.
 
-In the packaged desktop app the web build's `/api/explain` route does not exist. The Tauri shell performs the same provider selection and request from Rust, reading configuration at runtime. Keys are never compiled into the executable or passed into the webview.
+In the packaged desktop app the web build's `/api/explain` route does not exist. The Tauri shell performs the same provider selection and request from Rust, reading configuration at runtime. Keys are never compiled into the executable, and the webview is only told whether a key is stored — never its value.
+
+Switching providers is a two-step affair: pick **Ollama** or **API** in the gear icon at the top of the AI panel, fill in the endpoint, model, and (for API) key, then press **Save**. The choice is written to `%USERPROFILE%\.codelens\config.json` as `CODELENS_PROVIDER` and applies to the very next question — no restart.
 
 ### Choosing a local model
 
@@ -207,17 +209,21 @@ OPENAI_BASE_URL=https://api.openai.com/v1
 OPENAI_MODEL=gpt-4o-mini
 ```
 
-If both providers are configured, the OpenAI-compatible one wins. Requests are server-side only; the key is never exposed to the browser.
+If both providers are configured and neither is pinned, the OpenAI-compatible one wins. Requests are server-side only; the key is never exposed to the browser.
 
 ### Desktop app configuration
 
-The packaged app reads configuration on every request, in this order:
+The packaged app reads configuration on every request. There are two ways to configure it.
+
+**In the app (recommended).** Open the AI panel and click the gear icon next to the reset button. Pick **Ollama** or **API**, enter the base URL, model, and API key, then **Save**. That writes `%USERPROFILE%\.codelens\config.json` for you and takes effect on the next question. The dialog shows the effective model, the file path it saves to, and warns when an environment variable is overriding the file.
+
+**By file or environment.** Settings are resolved in this order, and a higher-priority source wins:
 
 1. **Real environment variables** — useful for launching from a terminal or CI.
 2. **A `.env` file next to `CodeLens AI.exe`** — no rebuild required.
-3. **`%USERPROFILE%\.codelens\config.json`** (or `~/.codelens/config.json`).
+3. **`%USERPROFILE%\.codelens\config.json`** (or `~/.codelens/config.json`) — what the Settings dialog writes.
 
-Values from a higher-priority source win. Use the same key names as the web app:
+The same key names are used everywhere:
 
 ```dotenv
 # .env next to CodeLens AI.exe
@@ -232,12 +238,13 @@ OLLAMA_MODEL=llama3.2:3b
 
 ```json
 {
+  "CODELENS_PROVIDER": "ollama",
   "OLLAMA_BASE_URL": "http://localhost:11434",
   "OLLAMA_MODEL": "qwen2.5-coder:7b"
 }
 ```
 
-Save the second example as `%USERPROFILE%\.codelens\config.json`. Restart the app after changing configuration. Nothing in `.env`, `.env.local`, or the user config is bundled into the `.exe`; only `NEXT_PUBLIC_*` variables can ever reach a Next.js client bundle, and this project uses none.
+`CODELENS_PROVIDER` is optional. Set it to `ollama` or `openai-compatible` to pin the provider; without it, a saved API key wins over Ollama. Save the second example as `%USERPROFILE%\.codelens\config.json`. Restart the app after changing the file directly — the Settings dialog needs no restart. Nothing in `.env`, `.env.local`, or the user config is bundled into the `.exe`; only `NEXT_PUBLIC_*` variables can ever reach a Next.js client bundle, and this project uses none.
 
 ### What gets sent to the model
 
@@ -348,7 +355,7 @@ codelens/
 | `src/components/workspace/SymbolOutline.tsx` | Context panel for the active file: LOC, imports, exported and internal symbols, and every resolved import with its line. |
 | `src/components/workspace/DependencyGraph.tsx` | React Flow canvas with a custom file node, hierarchical/radial controls, legend, fit-view, GSAP node and edge animations, selection dimming, and double-click to open a file. |
 | `src/components/workspace/CodeViewer.tsx` | Source view with line numbers, a custom tokenizer for TS/JS, clickable import specifiers, symbol badges on definitions, active-line highlighting, scroll-to-line, and a pulse effect when jumping from a citation. |
-| `src/components/workspace/AiExplainerPanel.tsx` | The assistant. Shows attached context, quick actions (explain, trace, bugs, exports), chat history, provider badge, pending state, and error handling. Calls `/api/explain` on the web or the Rust bridge on desktop, and links citations back to the code. |
+| `src/components/workspace/AiExplainerPanel.tsx` | The assistant. Shows attached context, quick actions (explain, trace, bugs, exports), chat history, provider badge, pending state, and error handling. Calls `/api/explain` on the web or the Rust bridge on desktop, and links citations back to the code. On desktop it also hosts the gear button that opens the model settings. |
 | `src/components/workspace/AiMarkdown.tsx` | Minimal, safe markdown renderer for answers: headings, lists, code spans, tables, bold text, and `[path:line]` citations that become clickable buttons. |
 | `src/components/workspace/SymbolSearchModal.tsx` | `⌘K` command palette. Searches symbols, usages, and files with arrow-key navigation and Enter/Escape handling. |
 | `src/components/workspace/IngestionOverlay.tsx` | Full-screen five-stage indexing overlay with a GSAP progress bar, stage checklist, and the file name being processed. |
@@ -362,6 +369,8 @@ codelens/
 | `src/lib/analyzerCore.ts` | Parser-independent core: path normalisation, relative import resolution (extensions and `/index`), external keys, edge construction, Tarjan SCC cycle detection, usage matching, and metrics. |
 | `src/lib/clientAnalyzer.ts` | Browser fallback parser using regex/heuristics. Produces the same `AnalysisResult` shape when the API route is unavailable or the compiler fails; this is the parser used by the static desktop build. |
 | `src/lib/desktopExplainer.ts` | Detects the Tauri webview and invokes the `explain_desktop` Rust command with the same grounding prompt used by the web API. Keeps desktop LLM calls and keys out of the page. |
+| `src/lib/desktopSettings.ts` | Typed bridge to the `get_llm_settings` / `save_llm_settings` commands. The API key never comes back through it — only a `has_api_key` flag. |
+| `src/components/workspace/LlmSettingsDialog.tsx` | In-app model settings: Ollama or any OpenAI-compatible endpoint, with base URL, model, and key fields, validation, save confirmation, and a warning when environment variables override the file. |
 | `src/lib/graphLayout.ts` | Converts analysis into React Flow nodes and edges. Builds layered hierarchical or radial coordinates, external package nodes, edge kinds/styles, and the connected-path set used for dimming. |
 | `src/lib/zipLoader.ts` | All upload safety: extension check, 25 MB archive cap, traversal and absolute-path rejection, ignored folders (`node_modules`, `.git`, `dist`, `.next`, etc.), binary detection, per-file and decompressed caps, common-root stripping, and the sample-to-ZIP helper. |
 | `src/lib/projectPipeline.ts` | Turns file lists into `Project` objects. Caches sample repos, uploads to `/api/analyze` with a client fallback, creates uploaded projects, and picks a sensible entry file. |
@@ -406,7 +415,7 @@ codelens/
 | `src-tauri/Cargo.lock` | Pinned Rust dependency graph for reproducible builds. |
 | `src-tauri/build.rs` | Standard Tauri build script. |
 | `src-tauri/src/main.rs` | Windows entry point; hides the console in release builds. |
-| `src-tauri/src/lib.rs` | Tauri setup and the `explain_desktop` command. Reads provider config from env, sibling `.env`, or `~/.codelens/config.json`, then calls Ollama or an OpenAI-compatible endpoint. |
+| `src-tauri/src/lib.rs` | Tauri setup and three commands: `explain_desktop` calls the model, `get_llm_settings` reports the resolved provider, and `save_llm_settings` writes `~/.codelens/config.json`. Reads provider config from env, sibling `.env`, or the config file, then calls Ollama or an OpenAI-compatible endpoint. |
 | `src-tauri/capabilities/default.json` | Tauri capability for the `main` window (core permissions only). |
 | `src-tauri/icons/*` | Generated Windows/macOS icon set used by the bundle and installer. |
 | `src-tauri/app-icon.jpg` | 1024px source artwork for regenerating icons with `npx tauri icon`. |
@@ -453,7 +462,7 @@ The Windows build is a Tauri v2 shell around a static Next.js export:
 
 1. `npm run build:desktop` sets `CODELENS_DESKTOP=1`, builds the app with `output: "export"`, and writes `out/`. Route handlers are not emitted, so the desktop bundle contains only static assets.
 2. In the webview, detection of `__TAURI_INTERNALS__` routes analysis through the browser parser and AI requests through `invoke("explain_desktop")`.
-3. The Rust command reads `OPENAI_*` / `OLLAMA_*` settings from the environment, a `.env` beside the executable, or `%USERPROFILE%\.codelens\config.json`, then performs the HTTP request. Keys stay in the Rust process.
+3. The Rust command reads `OPENAI_*` / `OLLAMA_*` settings from the environment, a `.env` beside the executable, or `%USERPROFILE%\.codelens\config.json` (written by the in-app Settings dialog), then performs the HTTP request. Keys stay in the Rust process.
 
 ### Build locally on Windows
 
@@ -549,7 +558,7 @@ It may contain only unsupported files, exceed the size limits, or include unsafe
 Rust is using the GNU toolchain or Git Bash's Unix `link`. Install Visual Studio Build Tools with the C++ workload and Windows SDK, then select MSVC: `rustup default stable-x86_64-pc-windows-msvc`. Reopen the terminal so the MSVC environment is picked up.
 
 **Desktop AI returns the AST fallback**
-The Rust shell found no provider. Put `OLLAMA_MODEL` or `OPENAI_API_KEY` in the environment, a `.env` next to the executable, or `%USERPROFILE%\.codelens\config.json`, then restart the app. The web app keeps using `.env.local` through Next.js.
+The Rust shell found no provider. Click the gear icon in the AI panel and save a model or API key, or put `OLLAMA_MODEL` / `OPENAI_API_KEY` in the environment, a `.env` next to the executable, or `%USERPROFILE%\.codelens\config.json`. The web app keeps using `.env.local` through Next.js.
 
 **Desktop uploads show `client AST`**
 Expected: the static bundle has no server parser. The same symbols and graph are built with the browser fallback; for maximum parser fidelity on large archives, use the web build.

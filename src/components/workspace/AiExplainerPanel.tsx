@@ -13,10 +13,12 @@ import {
   Bot,
   User,
   Loader2,
+  Settings2,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { AiMarkdown } from "@/components/workspace/AiMarkdown";
+import { LlmSettingsDialog } from "@/components/workspace/LlmSettingsDialog";
 import { explainDeterministically } from "@/lib/deterministicExplainer";
 import { explainInDesktopShell, isDesktopShell } from "@/lib/desktopExplainer";
 import { cn, dirName, uid } from "@/lib/utils";
@@ -99,8 +101,16 @@ export function AiExplainerPanel({
   const [pending, setPending] = useState(false);
   const [provider, setProvider] = useState<ExplainResponse["provider"] | null>(null);
   const [model, setModel] = useState<string | null>(null);
+  const [desktopShell, setDesktopShell] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
   const contextPathRef = useRef<string | null>(file?.path ?? null);
+
+  // The desktop shell is the only runtime where the model can be configured
+  // from inside the app; the web build reads .env.local on the server.
+  useEffect(() => {
+    setDesktopShell(isDesktopShell());
+  }, []);
 
   useEffect(() => {
     if (contextPathRef.current === (file?.path ?? null)) return;
@@ -217,6 +227,17 @@ export function AiExplainerPanel({
           />
           {provider ? PROVIDER_LABEL[provider] : "ready"}
         </Badge>
+        {desktopShell ? (
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            onClick={() => setSettingsOpen(true)}
+            aria-label="AI model settings"
+            title="AI model settings"
+          >
+            <Settings2 className="h-3.5 w-3.5" />
+          </Button>
+        ) : null}
         <Button variant="ghost" size="icon-sm" onClick={reset} aria-label="Reset conversation" title="Reset conversation">
           <RotateCcw className="h-3.5 w-3.5" />
         </Button>
@@ -341,6 +362,10 @@ export function AiExplainerPanel({
           Grounded in source, symbols and 1-hop neighbors. Works without an LLM.
         </p>
       </div>
+
+      {desktopShell ? (
+        <LlmSettingsDialog open={settingsOpen} onClose={() => setSettingsOpen(false)} />
+      ) : null}
     </div>
   );
 }

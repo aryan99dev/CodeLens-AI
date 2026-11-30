@@ -159,11 +159,11 @@ The default model name in the code is `llama3.2` — **Meta's Llama 3.2, 3 billi
 | --- | --- | --- | --- |
 | **Deterministic AST** | Always available; default when nothing else is configured | none | **0** |
 | **Ollama** | When `OLLAMA_MODEL` or `OLLAMA_BASE_URL` is set | `OLLAMA_BASE_URL`, `OLLAMA_MODEL` | Whatever model you pull |
-| **OpenAI-compatible** | When `OPENAI_API_KEY` is set, or when picked in the desktop Settings dialog | `OPENAI_API_KEY`, `OPENAI_BASE_URL`, `OPENAI_MODEL` | Depends on the endpoint |
+| **OpenAI-compatible** | When `OPENAI_API_KEY` is set, or when picked in the in-app Settings dialog | `OPENAI_API_KEY`, `OPENAI_BASE_URL`, `OPENAI_MODEL` | Depends on the endpoint |
 
 Any server that implements `POST /chat/completions` works, including OpenAI, OpenRouter, Groq, LM Studio, vLLM, and llama.cpp's server. The Settings dialog ships presets for those five and accepts any other base URL, so any provider can be imported. The dialog's **Model** field doubles as a selector: press **load from endpoint** and it lists the models the server actually serves (Ollama `/api/tags`, otherwise `GET /models`). The request uses `temperature: 0.2`, a 25-second timeout, and a system prompt that instructs the model to answer only from the supplied context and cite `[filePath:line]`.
 
-In the packaged desktop app the web build's `/api/explain` route does not exist. The Tauri shell performs the same provider selection and request from Rust, reading configuration at runtime. Keys are never compiled into the executable, and the webview is only told whether a key is stored — never its value.
+The gear icon and the two selectors directly under the AI panel header (model and thinking) are available in both builds. In the packaged desktop app the web build's `/api/explain` route does not exist; the Tauri shell performs the same provider selection and request from Rust, reading configuration at runtime, and only tells the webview whether a key is stored — never its value. In the web build the settings are stored in this browser's localStorage and sent with each `/api/explain` request as an explicit override, so no configuration file or server restart is needed.
 
 Switching providers is a two-step affair: pick **Ollama** or **API** in the gear icon at the top of the AI panel, fill in the endpoint, choose or load a model, choose a **Thinking** level, add a key for hosted APIs, then press **Save**. The choice is written to `%USERPROFILE%\.codelens\config.json` as `CODELENS_PROVIDER` and `CODELENS_THINKING`, and applies to the very next question — no restart.
 
@@ -211,13 +211,15 @@ OPENAI_BASE_URL=https://api.openai.com/v1
 OPENAI_MODEL=gpt-4o-mini
 ```
 
-If both providers are configured and neither is pinned, the OpenAI-compatible one wins. Requests are server-side only; the key is never exposed to the browser.
+If both providers are configured and neither is pinned, the OpenAI-compatible one wins. Provider calls always run server-side (Next.js) or in Rust (desktop). A key saved through the web Settings dialog lives in that browser's localStorage and is forwarded with the explain request to the local Next.js server — it is never bundled into the app.
 
 ### Desktop app configuration
 
 The packaged app reads configuration on every request. There are two ways to configure it.
 
-**In the app (recommended).** Open the AI panel and click the gear icon next to the reset button. Pick **Ollama** or **API**, enter the base URL, model, and API key, then **Save**. That writes `%USERPROFILE%\.codelens\config.json` for you and takes effect on the next question. The dialog shows the effective model, the file path it saves to, and warns when an environment variable is overriding the file.
+**In the app (recommended).** Open the AI panel and click the gear icon next to the reset button. Pick **Ollama** or **API**, enter the base URL, press **load from endpoint** to choose from the models that endpoint actually serves (or type a name), set a **Thinking** level, add the API key for hosted providers, then **Save**. The model and thinking selectors under the AI panel header then switch either value without reopening the dialog.
+
+On the desktop build this writes `%USERPROFILE%\.codelens\config.json` and takes effect on the next question. The dialog shows the effective model, the file path it saves to, and warns when an environment variable is overriding the file. In the web build the same dialog writes to this browser's localStorage; the saved provider, model, key and thinking level are attached to each `/api/explain` request, overriding the server's `.env.local` for that request.
 
 **By file or environment.** Settings are resolved in this order, and a higher-priority source wins:
 
@@ -337,7 +339,8 @@ codelens/
 | `src/app/page.tsx` | The home route. Renders `<Workspace />`; no data fetching, so the shell is statically prerendered. |
 | `src/app/globals.css` | Design tokens (`canvas`, `panel`, `edge`, `ink`, `accent`, emerald, amber), base styles, custom scrollbars, React Flow dark overrides, and keyframe animations (pulse, scan, fade). |
 | `src/app/api/analyze/route.ts` | Server-side analysis endpoint for archives up to 400 files / 8 MB. Validates paths and sizes, runs the TypeScript Compiler API analyzer, and falls back to the browser parser on failure. Larger uploads never reach it; the client parses them directly. |
-| `src/app/api/explain/route.ts` | AI endpoint. Sanitises the file context, resolves the configured provider, calls Ollama or an OpenAI-compatible endpoint with a 25-second timeout, and returns a deterministic AST answer if anything fails. |
+| `src/app/api/explain/route.ts` | AI endpoint. Sanitises the file context, accepts optional browser-saved provider/model/thinking overrides, calls Ollama or an OpenAI-compatible endpoint with a 25-second timeout, and returns a deterministic AST answer if anything fails. |
+| `src/app/api/models/route.ts` | Model-list proxy for the web build. Queries Ollama `/api/tags` or any OpenAI-compatible `/models` so the browser can populate the model selector without CORS issues. |
 
 ### UI primitives
 
@@ -358,7 +361,7 @@ codelens/
 | `src/components/workspace/SymbolOutline.tsx` | Context panel for the active file: LOC, imports, exported and internal symbols, and every resolved import with its line. |
 | `src/components/workspace/DependencyGraph.tsx` | React Flow canvas with a custom file node, hierarchical/radial controls, legend, fit-view, GSAP node and edge animations, selection dimming, and double-click to open a file. |
 | `src/components/workspace/CodeViewer.tsx` | Source view with line numbers, a custom tokenizer for TS/JS, clickable import specifiers, symbol badges on definitions, active-line highlighting, scroll-to-line, and a pulse effect when jumping from a citation. |
-| `src/components/workspace/AiExplainerPanel.tsx` | The assistant. Shows attached context, quick actions (explain, trace, bugs, exports), chat history, provider badge, pending state, and error handling. Calls `/api/explain` on the web or the Rust bridge on desktop, and links citations back to the code. On desktop it also hosts the gear button that opens the model settings. |
+| `src/components/workspace/AiExplainerPanel.tsx` | The assistant. Shows attached context, quick actions (explain, trace, bugs, exports), the model and thinking selectors, chat history, provider badge, pending state, and error handling. Calls `/api/explain` on the web or the Rust bridge on desktop, and links citations back to the code. The gear button opens model settings in both builds. |
 | `src/components/workspace/AiMarkdown.tsx` | Minimal, safe markdown renderer for answers: headings, lists, code spans, tables, bold text, and `[path:line]` citations that become clickable buttons. |
 | `src/components/workspace/SymbolSearchModal.tsx` | `⌘K` command palette. Searches symbols, usages, and files with arrow-key navigation and Enter/Escape handling. |
 | `src/components/workspace/IngestionOverlay.tsx` | Full-screen five-stage indexing overlay with a GSAP progress bar, stage checklist, and the file name being processed. |
@@ -373,7 +376,8 @@ codelens/
 | `src/lib/analyzerCore.ts` | Parser-independent core: path normalisation, relative import resolution (extensions and `/index`), external keys, edge construction, Tarjan SCC cycle detection, usage matching, and metrics. |
 | `src/lib/clientAnalyzer.ts` | Browser fallback parser using regex/heuristics. Produces the same `AnalysisResult` shape when the API route is unavailable or the compiler fails; this is the parser used by the static desktop build. |
 | `src/lib/desktopExplainer.ts` | Detects the Tauri webview and invokes the `explain_desktop` Rust command with the same grounding prompt used by the web API. Keeps desktop LLM calls and keys out of the page. |
-| `src/lib/desktopSettings.ts` | Typed bridge to the `get_llm_settings` / `save_llm_settings` commands. The API key never comes back through it — only a `has_api_key` flag. |
+| `src/lib/llmSettingsStore.ts` | The shared settings surface: Rust config commands on desktop, localStorage plus per-request `/api/explain` overrides on the web, and model-list loading through either `/api/models` or Rust. |
+| `src/lib/desktopSettings.ts` | Typed bridge to the `get_llm_settings`, `save_llm_settings` and `list_models` commands. The API key never comes back through it — only a `has_api_key` flag. |
 | `src/components/workspace/LlmSettingsDialog.tsx` | In-app model settings: Ollama or any OpenAI-compatible endpoint (with presets for OpenAI, OpenRouter, Groq, LM Studio and vLLM), a model field plus a live "load from endpoint" model selector, a Thinking level selector, key handling, validation, save confirmation, and an environment-override warning. |
 | `src/lib/graphLayout.ts` | Converts analysis into React Flow nodes and edges. Builds layered hierarchical or radial coordinates, external package nodes, edge kinds/styles, and the connected-path set used for dimming. |
 | `src/lib/zipLoader.ts` | All upload safety: extension check, traversal and absolute-path rejection, ignored folders (`node_modules`, `.git`, `dist`, `.next`, etc.), binary detection, 2000-file and 512 KB-per-file guards, common-root stripping, and the sample-to-ZIP helper. No archive or decompressed size cap. |
@@ -551,7 +555,7 @@ npm start
 ```
 
 **The AI answers in a structured, technical tone**
-That is the deterministic AST explainer. It means no provider answered. Check that `.env.local` exists, the Ollama server is running, and the model name matches `ollama list`. A 25-second timeout is the most common reason a local model falls back.
+That is the deterministic AST explainer. It means no provider answered. Check the model selected under the AI panel header (or in the gear settings), that the Ollama server is running, and that the model name matches `ollama list`. A 25-second timeout is the most common reason a local model falls back.
 
 **A large repository is slow to index**
 The cap is 2000 files and 512 KB per file, with no archive size cap. Upload a single package or the `src` directory rather than a monorepo root if the graph feels crowded.
@@ -563,7 +567,7 @@ It may contain only unsupported files or include unsafe paths. There is no size 
 Rust is using the GNU toolchain or Git Bash's Unix `link`. Install Visual Studio Build Tools with the C++ workload and Windows SDK, then select MSVC: `rustup default stable-x86_64-pc-windows-msvc`. Reopen the terminal so the MSVC environment is picked up.
 
 **Desktop AI returns the AST fallback**
-The Rust shell found no provider. Click the gear icon in the AI panel and save a model or API key, or put `OLLAMA_MODEL` / `OPENAI_API_KEY` in the environment, a `.env` next to the executable, or `%USERPROFILE%\.codelens\config.json`. The web app keeps using `.env.local` through Next.js.
+The shell found no provider. Click the gear icon in the AI panel and save a model or API key, or put `OLLAMA_MODEL` / `OPENAI_API_KEY` in the environment, a `.env` next to the executable, or `%USERPROFILE%\.codelens\config.json`. The web app also falls back to `.env.local` when no in-app model is saved.
 
 **Desktop uploads show `client AST`**
 Expected: the static bundle has no server parser. The same symbols and graph are built with the browser fallback; for maximum parser fidelity on large archives, use the web build.

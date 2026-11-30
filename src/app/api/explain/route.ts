@@ -26,16 +26,60 @@ interface RawBody {
   symbols?: unknown;
   imports?: unknown;
   neighbors?: unknown;
+  /** Settings saved in the browser; overrides the server environment. */
+  llm?: unknown;
 }
+
+type ThinkingLevel = "off" | "low" | "medium" | "high";
 
 interface LlmConfig {
   provider: "ollama" | "openai-compatible";
   baseUrl: string;
   model: string;
   apiKey: string | null;
+  thinking: ThinkingLevel;
 }
 
-function resolveLlmConfig(): LlmConfig | null {
+const THINKING_LEVELS: ThinkingLevel[] = ["off", "low", "medium", "high"];
+
+function readThinking(value: unknown): ThinkingLevel {
+  return THINKING_LEVELS.includes(value as ThinkingLevel) ? (value as ThinkingLevel) : "off";
+}
+
+/** Browser-saved settings for this one request; nothing is persisted server-side. */
+function resolveOverride(value: unknown): LlmConfig | null {
+  if (typeof value !== "object" || value === null) return null;
+  const record = value as Record<string, unknown>;
+  const provider = record.provider === "ollama" ? "ollama" : record.provider === "openai-compatible" ? "openai-compatible" : null;
+  if (!provider) return null;
+
+  const model = typeof record.model === "string" ? record.model.trim().slice(0, 200) : "";
+  if (!model) return null;
+
+  const fallback = provider === "ollama" ? "http://localhost:11434" : "https://api.openai.com/v1";
+  const baseUrl = (typeof record.base_url === "string" && record.base_url.trim()
+    ? record.base_url.trim()
+    : fallback
+  ).replace(/\/$/, "");
+  if (!/^https?:\/\//i.test(baseUrl)) return null;
+
+  const apiKey = typeof record.api_key === "string" ? record.api_key.trim().slice(0, 500) : "";
+  if (provider === "openai-compatible" && !apiKey) return null;
+
+  return {
+    provider,
+    baseUrl,
+    model,
+    apiKey: provider === "openai-compatible" ? apiKey : null,
+    thinking: readThinking(record.thinking),
+  };
+}
+
+function resolveLlmConfig(override: unknown): LlmConfig | null {
+  const fromBrowser = resolveOverride(override);
+  if (fromBrowser) return fromBrowser;
+
+  const thinking = readThinking(process.env.CODELENS_THINKING?.toLowerCase());
   const openAiKey = process.env.OPENAI_API_KEY;
   if (openAiKey) {
     return {
@@ -43,6 +87,7 @@ function resolveLlmConfig(): LlmConfig | null {
       baseUrl: (process.env.OPENAI_BASE_URL ?? "https://api.openai.com/v1").replace(/\/$/, ""),
       model: process.env.OPENAI_MODEL ?? "gpt-4o-mini",
       apiKey: openAiKey,
+      thinking,
     };
   }
 
@@ -52,6 +97,7 @@ function resolveLlmConfig(): LlmConfig | null {
       baseUrl: (process.env.OLLAMA_BASE_URL ?? "http://localhost:11434").replace(/\/$/, ""),
       model: process.env.OLLAMA_MODEL ?? "llama3.2",
       apiKey: null,
+      thinking,
     };
   }
 
@@ -101,10 +147,18 @@ function toImports(value: unknown): ImportRecord[] {
 }
 
 async function callOllama(config: LlmConfig, prompt: string): Promise<string> {
+  const payload: Record<string, unknown> = {
+    model: config.model,
+    prompt,
+    stream: false,
+    options: { temperature: 0.2 },
+  };
+  if (config.thinking !== "off") payload.think = true;
+
   const response = await fetch(`${config.baseUrl}/api/generate`, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ model: config.model, prompt, stream: false, options: { temperature: 0.2 } }),
+    body: JSON.stringify(payload),
     signal: AbortSignal.timeout(LLM_TIMEOUT_MS),
     cache: "no-store",
   });
@@ -126,6 +180,7 @@ async function callOpenAiCompatible(config: LlmConfig, prompt: string): Promise<
     body: JSON.stringify({
       model: config.model,
       temperature: 0.2,
+      ...(config.thinking !== "off" ? { reasoning_effort: config.thinking } : {}),
       messages: [
         {
           role: "system",
@@ -189,7 +244,7 @@ export async function POST(request: Request): Promise<NextResponse<ExplainRespon
 
   const startedAt = Date.now();
   const fallbackAnswer = explainDeterministically(explainRequest, mode);
-  const config = resolveLlmConfig();
+  const config = resolveLlmConfig(body.llm);
 
   if (config) {
     try {

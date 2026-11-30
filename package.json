@@ -1,6 +1,6 @@
 {
   "name": "codelens-ai",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "private": true,
   "description": "Interactive codebase understanding and dependency analysis workspace",
   "scripts": {

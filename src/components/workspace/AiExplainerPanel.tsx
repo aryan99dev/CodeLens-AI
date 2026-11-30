@@ -21,6 +21,13 @@ import { AiMarkdown } from "@/components/workspace/AiMarkdown";
 import { LlmSettingsDialog } from "@/components/workspace/LlmSettingsDialog";
 import { explainDeterministically } from "@/lib/deterministicExplainer";
 import { explainInDesktopShell, isDesktopShell } from "@/lib/desktopExplainer";
+import type { LlmSettingsInput, LlmSettingsView } from "@/lib/desktopSettings";
+import {
+  getSettings as getLlmSettings,
+  getWebLlmOverride,
+  listModels as listLlmModels,
+  saveSettings as saveLlmSettings,
+} from "@/lib/llmSettingsStore";
 import { cn, dirName, uid } from "@/lib/utils";
 import type {
   ChatMessage,
@@ -101,16 +108,37 @@ export function AiExplainerPanel({
   const [pending, setPending] = useState(false);
   const [provider, setProvider] = useState<ExplainResponse["provider"] | null>(null);
   const [model, setModel] = useState<string | null>(null);
-  const [desktopShell, setDesktopShell] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [llm, setLlm] = useState<LlmSettingsView | null>(null);
+  const [modelOptions, setModelOptions] = useState<string[]>([]);
   const scrollRef = useRef<HTMLDivElement>(null);
   const contextPathRef = useRef<string | null>(file?.path ?? null);
 
-  // The desktop shell is the only runtime where the model can be configured
-  // from inside the app; the web build reads .env.local on the server.
-  useEffect(() => {
-    setDesktopShell(isDesktopShell());
+  const loadModelOptions = useCallback((view: LlmSettingsView) => {
+    if (!view.model) return;
+    void listLlmModels({
+      provider: view.provider_choice,
+      base_url: view.base_url,
+      api_key: null,
+    })
+      .then((list) => setModelOptions(list.models))
+      .catch(() => undefined);
   }, []);
+
+  // Settings are shared by both runtimes, so the selector row works everywhere.
+  useEffect(() => {
+    let cancelled = false;
+    void getLlmSettings()
+      .then((view) => {
+        if (cancelled) return;
+        setLlm(view);
+        loadModelOptions(view);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [loadModelOptions]);
 
   useEffect(() => {
     if (contextPathRef.current === (file?.path ?? null)) return;
@@ -162,7 +190,9 @@ export function AiExplainerPanel({
           const response = await fetch("/api/explain", {
             method: "POST",
             headers: { "content-type": "application/json" },
-            body: JSON.stringify(request),
+            // Browser-saved settings override the server environment for this
+            // request only; the key never leaves this machine.
+            body: JSON.stringify({ ...request, llm: getWebLlmOverride() }),
           });
           if (!response.ok) throw new Error(`explain route responded ${response.status}`);
           payload = (await response.json()) as ExplainResponse;
@@ -208,6 +238,27 @@ export function AiExplainerPanel({
     setModel(null);
   };
 
+  const persistSettings = useCallback(
+    async (view: LlmSettingsView, patch: Partial<LlmSettingsInput>) => {
+      try {
+        const next = await saveLlmSettings({
+          provider: view.provider_choice,
+          ollama_base_url: view.ollama_base_url,
+          ollama_model: view.ollama_model,
+          openai_base_url: view.openai_base_url,
+          openai_model: view.openai_model,
+          api_key: null,
+          thinking: view.thinking,
+          ...patch,
+        });
+        setLlm(next);
+      } catch {
+        // Keep the previous selection; the dialog surfaces configuration errors.
+      }
+    },
+    [],
+  );
+
   return (
     <div className="flex h-full min-h-0 w-full flex-col bg-panel">
       <div className="flex h-11 shrink-0 items-center gap-2 border-b border-edge px-3">
@@ -227,23 +278,67 @@ export function AiExplainerPanel({
           />
           {provider ? PROVIDER_LABEL[provider] : "ready"}
         </Badge>
-        {desktopShell ? (
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            onClick={() => setSettingsOpen(true)}
-            aria-label="AI model settings"
-            title="AI model settings"
-          >
-            <Settings2 className="h-3.5 w-3.5" />
-          </Button>
-        ) : null}
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          onClick={() => setSettingsOpen(true)}
+          aria-label="AI model settings"
+          title="AI model and thinking settings"
+        >
+          <Settings2 className="h-3.5 w-3.5" />
+        </Button>
         <Button variant="ghost" size="icon-sm" onClick={reset} aria-label="Reset conversation" title="Reset conversation">
           <RotateCcw className="h-3.5 w-3.5" />
         </Button>
         <Button variant="ghost" size="icon-sm" onClick={onClose} aria-label="Close AI panel" className="xl:hidden">
           <PanelRightClose className="h-4 w-4" />
         </Button>
+      </div>
+
+      <div className="flex shrink-0 items-center gap-1.5 border-b border-edge-soft px-3 py-1.5">
+        <select
+          aria-label="Model"
+          value={llm?.model ?? ""}
+          onChange={(event) => {
+            if (!llm) return;
+            const value = event.target.value;
+            void persistSettings(
+              llm,
+              llm.provider_choice === "ollama" ? { ollama_model: value } : { openai_model: value },
+            );
+          }}
+          disabled={!llm}
+          title={llm?.base_url ? `Endpoint: ${llm.base_url}` : "No endpoint configured"}
+          className="h-6 min-w-0 flex-1 truncate rounded border border-edge bg-elevated px-1.5 font-mono text-[9.5px] text-muted outline-none transition-colors hover:border-zinc-600 focus:border-accent/50 disabled:opacity-50"
+        >
+          {llm?.model ? null : <option value="">No model — open settings</option>}
+          {llm?.model ? <option value={llm.model}>{llm.model}</option> : null}
+          {modelOptions
+            .filter((option) => option !== llm?.model)
+            .map((option) => (
+              <option key={option} value={option} className="bg-panel">
+                {option}
+              </option>
+            ))}
+        </select>
+        <select
+          aria-label="Thinking level"
+          value={llm?.thinking ?? "off"}
+          onChange={(event) => {
+            if (!llm) return;
+            void persistSettings(llm, {
+              thinking: event.target.value as LlmSettingsInput["thinking"],
+            });
+          }}
+          disabled={!llm}
+          title="Reasoning effort / think"
+          className="h-6 shrink-0 rounded border border-edge bg-elevated px-1 font-mono text-[9.5px] text-muted outline-none transition-colors hover:border-zinc-600 focus:border-accent/50 disabled:opacity-50"
+        >
+          <option value="off" className="bg-panel">think off</option>
+          <option value="low" className="bg-panel">think low</option>
+          <option value="medium" className="bg-panel">think med</option>
+          <option value="high" className="bg-panel">think high</option>
+        </select>
       </div>
 
       {file ? (
@@ -363,9 +458,14 @@ export function AiExplainerPanel({
         </p>
       </div>
 
-      {desktopShell ? (
-        <LlmSettingsDialog open={settingsOpen} onClose={() => setSettingsOpen(false)} />
-      ) : null}
+      <LlmSettingsDialog
+        open={settingsOpen}
+        onClose={() => setSettingsOpen(false)}
+        onSaved={(view) => {
+          setLlm(view);
+          loadModelOptions(view);
+        }}
+      />
     </div>
   );
 }

@@ -6,19 +6,19 @@ import { AlertTriangle, Check, Loader2, Plug, RefreshCw, Server, X } from "lucid
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import type { LlmProvider, LlmSettingsView, LlmThinking } from "@/lib/desktopSettings";
 import {
-  getLlmSettings,
-  listLlmModels,
-  saveLlmSettings,
-  type LlmProvider,
-  type LlmSettingsView,
-  type LlmThinking,
-} from "@/lib/desktopSettings";
+  getSettings as getLlmSettings,
+  listModels as listLlmModels,
+  saveSettings as saveLlmSettings,
+} from "@/lib/llmSettingsStore";
 import { cn } from "@/lib/utils";
 
 interface LlmSettingsDialogProps {
   open: boolean;
   onClose: () => void;
+  /** Lets the AI panel refresh its model/thinking selectors after a save. */
+  onSaved?: (view: LlmSettingsView) => void;
 }
 
 const PROVIDERS: Array<{ value: LlmProvider; label: string; icon: typeof Server; hint: string }> = [
@@ -41,7 +41,7 @@ const THINKING_OPTIONS: Array<{ value: LlmThinking; label: string; hint: string 
   { value: "high", label: "High", hint: "Deepest reasoning" },
 ];
 
-export function LlmSettingsDialog({ open, onClose }: LlmSettingsDialogProps) {
+export function LlmSettingsDialog({ open, onClose, onSaved }: LlmSettingsDialogProps) {
   const [settings, setSettings] = useState<LlmSettingsView | null>(null);
   const [provider, setProvider] = useState<LlmProvider>("ollama");
   const [ollamaBaseUrl, setOllamaBaseUrl] = useState("");
@@ -149,6 +149,7 @@ export function LlmSettingsDialog({ open, onClose }: LlmSettingsDialogProps) {
       setApiKey("");
       setClearKey(false);
       setJustSaved(true);
+      onSaved?.(view);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
@@ -162,6 +163,7 @@ export function LlmSettingsDialog({ open, onClose }: LlmSettingsDialogProps) {
     ollamaModel,
     openaiBaseUrl,
     openaiModel,
+    onSaved,
     provider,
     settings?.has_api_key,
     thinking,

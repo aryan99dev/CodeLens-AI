@@ -139,12 +139,27 @@ export function DependencyGraph({
 
     const context = gsap.context(() => {
       const nodeElements = container.querySelectorAll(".react-flow__node");
+      // Animate the card inside the node shell. React Flow positions the shell
+      // with an inline transform, so touching it would collapse every node
+      // onto the same coordinates.
+      const nodeCards = container.querySelectorAll(".react-flow__node .file-node");
       if (nodeElements.length > 0) {
         gsap.fromTo(
           nodeElements,
-          { opacity: 0, scale: 0.94, y: 12 },
+          { opacity: 0 },
           {
             opacity: 1,
+            duration: 0.4,
+            stagger: { each: 0.02, from: "start" },
+            ease: "power2.out",
+          },
+        );
+      }
+      if (nodeCards.length > 0) {
+        gsap.fromTo(
+          nodeCards,
+          { scale: 0.94, y: 12 },
+          {
             scale: 1,
             y: 0,
             duration: 0.5,
@@ -260,6 +275,7 @@ export function DependencyGraph({
           </div>
         ) : (
           <ReactFlow
+            key={`${layout}:${animationToken ?? "static"}`}
             nodes={nodes}
             edges={edges}
             nodeTypes={nodeTypes}
